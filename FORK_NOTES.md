@@ -126,7 +126,7 @@ batch of spawns all hit the dialog, which the auto-dismiss answers.
 | `a` | Toggle the archive view (also outside Linear mode). There: `r` restores (no prompt), `D` deletes for good, `a`/`esc` goes back |
 | `p` | Pause (upstream: push): `Instance.Stop()` in the background, i.e. uncommitted work committed to the branch, worktree removed, tmux and Claude ended; the session stays in the list. Asks first only if Claude is mid-turn. Paused tickets are still watched: new comments by others resume them with the update prompt |
 | `P` | Commit and push the branch (upstream `p`) |
-| `r` | Resume a paused session (e.g. after `p` or after its tmux server died), in the background |
+| `r` | Resume a paused session (e.g. after `p` or after its tmux server died), in the background. On a live session shown as done (✓), reopen it: it goes back to showing what it is doing |
 | `c` | Removed (upstream checkout/pause) |
 | `n` / `N` | Unchanged — plain sessions for non-ticket work, created from `spawn.repo_path` |
 
@@ -339,7 +339,10 @@ turn (`Stop`) from a resume (`SessionStart`).
   reaches it. Manual `n`, `N`, `t` and archive `r` always work and may go past it.
 - Done detection: an instance is `Done` when its issue's workflow state has a type in
   `done_state_types`, or an id in `done_state_ids`. A reopened ticket flips back. This is
-  only a label (✓); archiving is driven by view membership.
+  only a label (✓); archiving is driven by view membership. The label replaces the live
+  status and sorts the row last, so a session the user brings back by hand while its
+  ticket is done (archive `r`, `t`, `r` on a paused or ✓ row) is marked `reopened` and
+  keeps its live status and sorting. The mark is dropped once the ticket is open again.
 - `spawn.resume_prompt` is typed into a restored ticket session; `{ISSUE_ID}` is
   substituted. The default asks Claude to re-read the ticket and re-check against current
   `origin/main` and data before continuing.

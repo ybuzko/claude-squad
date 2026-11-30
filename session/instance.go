@@ -102,6 +102,11 @@ type Instance struct {
 	// InView records whether the ticket was in the Linear view at the last poll. The
 	// dispatcher acts only on changes: leaving the view archives, returning restores.
 	InView bool
+	// Reopened marks a session the user brought back by hand (restored from the archive,
+	// resumed, or `r` on a done row) while its ticket is done. Such a session shows its
+	// live status like any other instead of the Done label. Cleared when the ticket is
+	// no longer done, so the next Done shows again.
+	Reopened bool
 	// Restoring is true while an archived instance is being brought back (worktree,
 	// setup command, tmux). Not persisted.
 	Restoring bool
@@ -158,6 +163,7 @@ func (i *Instance) ToInstanceData() InstanceData {
 		Archived:        i.Archived,
 		ArchivedAt:      i.ArchivedAt,
 		InView:          i.InView,
+		Reopened:        i.Reopened,
 		LinearSeenAt:    i.LinearSeenAt,
 		PRs:             i.PRs,
 		PRWatchSince:    i.PRWatchSince,
@@ -212,6 +218,7 @@ func FromInstanceData(data InstanceData) (*Instance, error) {
 		ArchivedAt:      data.ArchivedAt,
 		LinearSeenAt:    data.LinearSeenAt,
 		InView:          data.InView,
+		Reopened:        data.Reopened,
 		PRs:             data.PRs,
 		PRWatchSince:    data.PRWatchSince,
 

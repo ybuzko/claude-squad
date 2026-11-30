@@ -327,6 +327,7 @@ func (m *home) handleArchiveKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if selected == nil {
 			return m, nil
 		}
+		reopen(selected)
 		restore := m.restoreSession(selected, "", "r key")
 		// Show the restored session where it now lives.
 		m.list.SelectInstance(selected)

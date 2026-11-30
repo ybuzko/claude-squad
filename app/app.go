@@ -481,6 +481,7 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if inst, archived := m.findTicketSession(msg.issue); inst != nil {
 			moved := refreshTicketDetails([]linear.Issue{msg.issue}, []*session.Instance{inst})
 			if archived {
+				reopen(inst)
 				restore := m.restoreSession(inst, m.resumePrompt(inst.IssueID), "t lookup")
 				m.list.SelectInstance(inst)
 				var back tea.Cmd
@@ -1101,9 +1102,22 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		return m, pause()
 	case keys.KeyResume:
 		selected := m.list.GetSelectedInstance()
-		if selected == nil || !selected.Paused() || selected.Restoring || selected.Pausing {
+		if selected == nil || selected.Restoring || selected.Pausing {
 			return m, nil
 		}
+		if selected.Status == session.Done {
+			// A live session whose ticket is done: back to showing what it is doing.
+			log.InfoLog.Printf("%s: reopened (r key on a done session)", selected.Title)
+			reopen(selected)
+			if err := m.saveInstances(); err != nil {
+				return m, m.handleError(err)
+			}
+			return m, m.instanceChanged()
+		}
+		if !selected.Paused() {
+			return m, nil
+		}
+		reopen(selected)
 		return m, tea.Batch(m.resumeInBackground(selected, "", "r key"), m.instanceChanged())
 	case keys.KeyEnter:
 		if m.list.NumInstances() == 0 {

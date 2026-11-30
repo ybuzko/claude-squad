@@ -171,3 +171,34 @@ func TestDrainPendingRestoresAMovedTicketInsteadOfSpawning(t *testing.T) {
 	assert.Same(t, inst, h.list.FindByTitle("TSA-1"))
 	assert.Equal(t, "BILL-9", inst.IssueID)
 }
+
+func TestDoneLabelSkipsSessionsBroughtBackByHand(t *testing.T) {
+	h := newPollHome(t)
+	h.dispatcher.rule = linear.DoneRule{StateTypes: []string{"completed"}}
+	inst := ticket("TSA-1", session.Ready, false)
+	inst.IssueUUID = "u1"
+	h.list.AddInstance(inst)
+	done := []linear.Issue{{ID: "u1", Identifier: "TSA-1", StateType: "completed"}}
+	open := []linear.Issue{{ID: "u1", Identifier: "TSA-1", StateType: "started"}}
+
+	assert.True(t, h.applyTicketStates(done))
+	assert.Equal(t, session.Done, inst.Status)
+
+	// Restored or resumed by hand: live status from here on, poll after poll.
+	reopen(inst)
+	assert.Equal(t, session.Ready, inst.Status)
+	inst.SetStatus(session.Running)
+	assert.False(t, h.applyTicketStates(done))
+	assert.Equal(t, session.Running, inst.Status)
+
+	// The ticket is opened again and later closed: the label comes back.
+	assert.True(t, h.applyTicketStates(open))
+	assert.False(t, inst.Reopened)
+	assert.True(t, h.applyTicketStates(done))
+	assert.Equal(t, session.Done, inst.Status)
+
+	// The flag survives a restart.
+	reopen(inst)
+	data := inst.ToInstanceData()
+	assert.True(t, data.Reopened)
+}

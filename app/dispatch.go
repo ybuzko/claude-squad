@@ -182,7 +182,8 @@ func (m *home) handlePollDone(msg linearPollDoneMsg) tea.Cmd {
 }
 
 // applyTicketStates marks instances Done (or un-Done, if a ticket was reopened)
-// from fresh Linear state. Returns true if anything changed.
+// from fresh Linear state. A session the user brought back by hand (Reopened) keeps its
+// live status. Returns true if anything changed.
 func (m *home) applyTicketStates(live []linear.Issue) bool {
 	byUUID := make(map[string]linear.Issue, len(live))
 	for _, is := range live {
@@ -196,15 +197,32 @@ func (m *home) applyTicketStates(live []linear.Issue) bool {
 		}
 		done := m.dispatcher.rule.IsDone(is)
 		switch {
-		case done && inst.Status != session.Done && inst.Status != session.Paused:
+		case done && !inst.Reopened && inst.Status != session.Done && inst.Status != session.Paused:
 			inst.SetStatus(session.Done)
 			changed = true
 		case !done && inst.Status == session.Done:
 			inst.SetStatus(session.Ready)
 			changed = true
 		}
+		if !done && inst.Reopened {
+			// The ticket is open again; the next time it is done, the label is back.
+			inst.Reopened = false
+			changed = true
+		}
 	}
 	return changed
+}
+
+// reopen marks a session the user brought back by hand: from here on it shows its live
+// status even though its ticket is done (see applyTicketStates).
+func reopen(inst *session.Instance) {
+	if !inst.IsTicket() {
+		return
+	}
+	inst.Reopened = true
+	if inst.Status == session.Done {
+		inst.SetStatus(session.Ready)
+	}
 }
 
 // workingCount is the number of instances that count against max_concurrent:
