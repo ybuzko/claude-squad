@@ -718,8 +718,14 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		if identifier == "" {
 			return m, closeCmd
 		}
-		if m.list.FindByTitle(identifier) != nil {
-			return m, tea.Batch(closeCmd, m.handleError(fmt.Errorf("an instance for %s already exists", identifier)))
+		// The ticket already has a session: `t` doubles as "go to ticket".
+		if inst := m.list.FindByTitle(identifier); inst != nil {
+			m.list.SelectInstance(inst)
+			cmds := []tea.Cmd{closeCmd, m.instanceChanged()}
+			if m.showArchive {
+				cmds = append(cmds, m.toggleArchive())
+			}
+			return m, tea.Batch(cmds...)
 		}
 		return m, tea.Batch(closeCmd, m.lookupTicketCmd(identifier))
 	}

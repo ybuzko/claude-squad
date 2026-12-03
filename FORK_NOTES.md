@@ -121,7 +121,7 @@ batch of spawns all hit the dialog, which the auto-dismiss answers.
 
 | Key | Behaviour |
 |---|---|
-| `t` | Prompt for an issue id (any ticket, in the view or not) and spawn it like the poller would. A ticket that already has a session is never spawned twice: an archived session is restored, with `spawn.resume_prompt`, and an active one is selected. Sessions are matched by Linear UUID, so a ticket that moved teams (TSA-312 → BILL-601) finds its session under either id |
+| `t` | Prompt for an issue id (any ticket, in the view or not) and spawn it like the poller would. A ticket that already has a session is never spawned twice: an archived session is restored, with `spawn.resume_prompt`, and an active one is selected (typing an id already in the list jumps to it with no Linear lookup, so `t TSA-450` doubles as "go to ticket"). Sessions are matched by Linear UUID, so a ticket that moved teams (TSA-312 → BILL-601) finds its session under either id |
 | `D` | On any session (any state but loading/resuming): **archive** it. Plain `n`/`N` sessions too; upstream kill is gone (delete for good from the archive) |
 | `a` | Toggle the archive view (also outside Linear mode). There: `r` restores (no prompt), `D` deletes for good, `a`/`esc` goes back |
 | `p` | Pause (upstream: push): `Instance.Stop()` in the background, i.e. uncommitted work committed to the branch, worktree removed, tmux and Claude ended; the session stays in the list. Asks first only if Claude is mid-turn. Paused tickets are still watched: new comments by others resume them with the update prompt |

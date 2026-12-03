@@ -56,3 +56,23 @@ func TestNamingFollowsTheNewSessionWhenTheListReorders(t *testing.T) {
 	assert.NotNil(t, h.list.FindByTitle("TSA-1"))
 	assert.NotNil(t, h.list.FindByTitle("TSA-2"))
 }
+
+// `t` with the id of a ticket that already has a session goes to that session.
+func TestTicketKeyJumpsToAnExistingSession(t *testing.T) {
+	h := newPollHome(t)
+	target := ticket("TSA-450", session.Ready, true)
+	other := ticket("TSA-1", session.Ready, true)
+	h.list.AddInstance(target)
+	h.list.AddInstance(other)
+	h.list.SelectInstance(other)
+
+	press(h, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	require.Equal(t, stateTicket, h.state)
+	typeRunes(h, "tsa-450")
+	press(h, tea.KeyMsg{Type: tea.KeyEnter})
+
+	assert.Equal(t, stateDefault, h.state)
+	assert.Same(t, target, h.list.GetSelectedInstance())
+	assert.Equal(t, 2, h.list.NumInstances())
+	assert.NotContains(t, h.errBox.String(), "already exists")
+}
