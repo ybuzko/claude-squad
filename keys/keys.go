@@ -42,6 +42,8 @@ const (
 	// KeyHome and KeyEnd jump to the first and last session in the list.
 	KeyHome
 	KeyEnd
+	// KeySort cycles the session order: default, A-Z, Z-A.
+	KeySort
 
 	// Menu-only labels for keys whose meaning changes with context. They share a key
 	// with an entry above and are not in GlobalKeyStringsMap.
@@ -75,6 +77,7 @@ var GlobalKeyStringsMap = map[string]KeyName{
 	"a":          KeyArchiveView,
 	"home":       KeyHome,
 	"end":        KeyEnd,
+	"s":          KeySort,
 }
 
 // GlobalkeyBindings is a global, immutable map of KeyName tot keybinding.
@@ -156,6 +159,10 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	KeyEnd: key.NewBinding(
 		key.WithKeys("end"),
 		key.WithHelp("end", "last"),
+	),
+	KeySort: key.NewBinding(
+		key.WithKeys("s"),
+		key.WithHelp("s", "sort"),
 	),
 	KeyArchiveView: key.NewBinding(
 		key.WithKeys("a"),

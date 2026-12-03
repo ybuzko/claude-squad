@@ -97,6 +97,12 @@ type List struct {
 	autoyes                        bool
 	// linearMode enables the blocked/idle header counts and the urgency sort.
 	linearMode bool
+	// sortMode is the order `s` cycles through; SortDefault is the urgency sort in
+	// Linear mode and the hand-made (J/K) order otherwise.
+	sortMode SortMode
+	// manualOrder is the hand-made order saved when leaving SortDefault outside Linear
+	// mode, so cycling back to it puts the rows where they were.
+	manualOrder []*session.Instance
 	// title is the header text; the archive list uses its own.
 	title string
 
@@ -133,17 +139,143 @@ func statusRank(i *session.Instance) int {
 	return 5
 }
 
+// SortMode is the order of the session list.
+type SortMode int
+
+const (
+	// SortDefault is the urgency sort in Linear mode, the hand-made order otherwise.
+	SortDefault SortMode = iota
+	// SortAZ orders by title, numbers compared by value (TSA-99 before TSA-100).
+	SortAZ
+	// SortZA is SortAZ reversed.
+	SortZA
+)
+
+// label is the header text for the mode; empty for the default.
+func (s SortMode) label() string {
+	switch s {
+	case SortAZ:
+		return "A-Z"
+	case SortZA:
+		return "Z-A"
+	}
+	return ""
+}
+
+// SortMode returns the current sort order.
+func (l *List) SortMode() SortMode { return l.sortMode }
+
+// CycleSort moves to the next sort order (default, A-Z, Z-A, back to default), applies
+// it and returns it. The selection stays on the same instance.
+func (l *List) CycleSort() SortMode {
+	next := (l.sortMode + 1) % 3
+	if l.sortMode == SortDefault && !l.linearMode {
+		l.manualOrder = append([]*session.Instance(nil), l.items...)
+	}
+	l.sortMode = next
+	if next == SortDefault && !l.linearMode {
+		l.restoreManualOrder()
+	}
+	l.Resort()
+	return next
+}
+
+// restoreManualOrder puts the rows back in the order saved when the hand-made order
+// was left. Sessions added since go after them in their current order; removed ones
+// are dropped.
+func (l *List) restoreManualOrder() {
+	selected := l.GetSelectedInstance()
+	l.items = l.manualOrdered()
+	l.manualOrder = nil
+	if selected != nil {
+		l.SelectInstance(selected)
+	}
+}
+
+// SavedOrder is the order to write to disk: the hand-made order while an A-Z or Z-A
+// view hides it, so a restart keeps the J/K order; the shown order otherwise.
+func (l *List) SavedOrder() []*session.Instance {
+	if l.manualOrder != nil {
+		return l.manualOrdered()
+	}
+	return l.items
+}
+
+// manualOrdered is the current sessions in manualOrder, with sessions added since at
+// the end in their current order and removed ones dropped.
+func (l *List) manualOrdered() []*session.Instance {
+	present := make(map[*session.Instance]bool, len(l.items))
+	for _, inst := range l.items {
+		present[inst] = true
+	}
+	ordered := make([]*session.Instance, 0, len(l.items))
+	placed := make(map[*session.Instance]bool, len(l.items))
+	for _, inst := range l.manualOrder {
+		if present[inst] && !placed[inst] {
+			ordered = append(ordered, inst)
+			placed[inst] = true
+		}
+	}
+	for _, inst := range l.items {
+		if !placed[inst] {
+			ordered = append(ordered, inst)
+		}
+	}
+	return ordered
+}
+
+// Resort applies the current sort order. Returns true if the order changed.
+func (l *List) Resort() bool {
+	switch l.sortMode {
+	case SortAZ:
+		return l.sortBy(func(a, b *session.Instance) bool { return naturalLess(a.Title, b.Title) })
+	case SortZA:
+		return l.sortBy(func(a, b *session.Instance) bool { return naturalLess(b.Title, a.Title) })
+	}
+	if l.linearMode {
+		return l.SortByUrgency()
+	}
+	return false
+}
+
+// naturalLess compares titles case-insensitively, with runs of digits compared by
+// value, so TSA-99 sorts before TSA-100.
+func naturalLess(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	for a != "" && b != "" {
+		da, db := digitRun(a), digitRun(b)
+		if da > 0 && db > 0 {
+			na := strings.TrimLeft(a[:da], "0")
+			nb := strings.TrimLeft(b[:db], "0")
+			if len(na) != len(nb) {
+				return len(na) < len(nb)
+			}
+			if na != nb {
+				return na < nb
+			}
+			a, b = a[da:], b[db:]
+			continue
+		}
+		if a[0] != b[0] {
+			return a[0] < b[0]
+		}
+		a, b = a[1:], b[1:]
+	}
+	return len(a) < len(b)
+}
+
+func digitRun(s string) int {
+	n := 0
+	for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+		n++
+	}
+	return n
+}
+
 // SortByUrgency stably reorders the list by statusRank, keeping the current selection
 // on the same instance. Returns true if the order changed.
 func (l *List) SortByUrgency() bool {
-	if len(l.items) < 2 {
-		return false
-	}
-	selected := l.GetSelectedInstance()
-	before := make([]*session.Instance, len(l.items))
-	copy(before, l.items)
-	sort.SliceStable(l.items, func(a, b int) bool {
-		ia, ib := l.items[a], l.items[b]
+	return l.sortBy(func(ia, ib *session.Instance) bool {
 		ra, rb := statusRank(ia), statusRank(ib)
 		if ra != rb {
 			return ra < rb
@@ -154,6 +286,18 @@ func (l *List) SortByUrgency() bool {
 		}
 		return false
 	})
+}
+
+// sortBy stably reorders the list with less, keeping the current selection on the same
+// instance. Returns true if the order changed.
+func (l *List) sortBy(less func(a, b *session.Instance) bool) bool {
+	if len(l.items) < 2 {
+		return false
+	}
+	selected := l.GetSelectedInstance()
+	before := make([]*session.Instance, len(l.items))
+	copy(before, l.items)
+	sort.SliceStable(l.items, func(a, b int) bool { return less(l.items[a], l.items[b]) })
 	changed := false
 	for i := range before {
 		if before[i] != l.items[i] {
@@ -481,6 +625,9 @@ func (l *List) String() string {
 	titleText := " Instances "
 	if l.title != "" {
 		titleText = l.title
+	}
+	if label := l.sortMode.label(); label != "" {
+		titleText = strings.TrimRight(titleText, " ") + " (" + label + ") "
 	}
 	const autoYesText = " auto-yes "
 

@@ -424,11 +424,12 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		cmds := notifyCmds
+		// Not while a new session is being named: its row would jump under the cursor.
+		listMoved := m.naming == nil && m.list.Resort()
+		if m.archive.Resort() || listMoved {
+			cmds = append(cmds, m.instanceChanged())
+		}
 		if m.dispatcher != nil {
-			// Not while a new session is being named: its row would jump under the cursor.
-			if m.naming == nil && m.list.SortByUrgency() {
-				cmds = append(cmds, m.instanceChanged())
-			}
 			cmds = append(cmds, m.drainPending()...)
 		}
 		if persist {
@@ -1072,7 +1073,17 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		// Show confirmation modal
 		message := fmt.Sprintf("[!] Push changes from session '%s'?", selected.Title)
 		return m, m.confirmAction(message, pushAction)
+	case keys.KeySort:
+		m.list.CycleSort()
+		if err := m.saveInstances(); err != nil {
+			return m, m.handleError(err)
+		}
+		return m, m.instanceChanged()
 	case keys.KeyMoveUp:
+		// J/K reorder by hand; an A-Z or Z-A view would undo it on the next tick.
+		if m.list.SortMode() != ui.SortDefault {
+			return m, nil
+		}
 		if m.list.MoveUp() {
 			if err := m.saveInstances(); err != nil {
 				return m, m.handleError(err)
@@ -1081,6 +1092,9 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		}
 		return m, nil
 	case keys.KeyMoveDown:
+		if m.list.SortMode() != ui.SortDefault {
+			return m, nil
+		}
 		if m.list.MoveDown() {
 			if err := m.saveInstances(); err != nil {
 				return m, m.handleError(err)

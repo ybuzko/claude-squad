@@ -57,8 +57,8 @@ type archivedDeletedMsg struct {
 
 // saveInstances persists the active list and the archive together.
 func (m *home) saveInstances() error {
-	all := append([]*session.Instance{}, m.list.GetInstances()...)
-	all = append(all, m.archive.GetInstances()...)
+	all := append([]*session.Instance{}, m.list.SavedOrder()...)
+	all = append(all, m.archive.SavedOrder()...)
 	return m.storage.SaveInstances(all)
 }
 
@@ -323,6 +323,12 @@ func (m *home) handleArchiveKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.showHelpScreen(helpTypeGeneral{}, nil)
 	case keys.KeyQuit:
 		return m.handleQuit()
+	case keys.KeySort:
+		m.archive.CycleSort()
+		if err := m.saveInstances(); err != nil {
+			return m, m.handleError(err)
+		}
+		return m, m.instanceChanged()
 	case keys.KeyResume:
 		if selected == nil {
 			return m, nil
