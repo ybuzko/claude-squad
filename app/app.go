@@ -5,6 +5,7 @@ import (
 	"claude-squad/keys"
 	"claude-squad/linear"
 	"claude-squad/log"
+	"claude-squad/notify"
 	"claude-squad/session"
 	"claude-squad/session/git"
 	"claude-squad/session/tmux"
@@ -114,6 +115,8 @@ type home struct {
 	// detachWait is set when a session was just opened; Update turns it into a Cmd
 	// that reports the detach (sessionDetachedMsg). The TUI keeps running meanwhile.
 	detachWait chan struct{}
+	// focusRequest is where a clicked notification names its session; see focus.go.
+	focusRequest string
 
 	// -- State --
 
@@ -197,6 +200,7 @@ func newHome(ctx context.Context, program string, autoYes bool, forceLinear bool
 		dispatcher:   dispatcher,
 		prWatch:      newPRWatcher(appConfig),
 		notifier:     newNotifier(appConfig),
+		focusRequest: focusRequestPath(),
 		delivering:   make(map[*session.Instance]bool),
 	}
 	h.list = ui.NewList(&h.spinner, autoYes)
@@ -322,6 +326,9 @@ func (m *home) Init() tea.Cmd {
 		// First Linear poll runs immediately; subsequent ones follow the configured interval.
 		m.runPollCmd(),
 		m.runPRPollCmd(),
+		// A notification click finds the cs window by this title.
+		tea.SetWindowTitle(notify.WindowTitle),
+		m.setupClickCmd(),
 	)
 }
 
@@ -360,7 +367,11 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionDetachedMsg:
 		m.state = stateDefault
 		m.repaintPending = true
-		return m, tea.Batch(tea.WindowSize(), m.instanceChanged())
+		// The session may have retitled the terminal while it was open.
+		return m, tea.Batch(tea.WindowSize(), m.instanceChanged(), tea.SetWindowTitle(notify.WindowTitle))
+	case clickSetupMsg:
+		m.handleClickSetup(msg)
+		return m, nil
 	case instanceStartDoneMsg:
 		m.instanceStarting = false
 		inst := msg.instance
@@ -389,7 +400,7 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(tea.WindowSize(), m.instanceChanged())
 	case metadataUpdateDoneMsg:
 		persist := false
-		var notifyCmds []tea.Cmd
+		notifyCmds := []tea.Cmd{m.takeFocusRequest()}
 		for _, r := range msg.results {
 			// Skip instances that were paused while metadata was being computed
 			if r.instance.Status == session.Paused {

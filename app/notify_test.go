@@ -16,7 +16,7 @@ func newNotifyHome(t *testing.T, idle bool) (*home, *[]sentNote) {
 	h := newPollHome(t)
 	var sent []sentNote
 	h.notifier = &notifier{idle: idle, last: make(map[*session.Instance]hookSig),
-		send: func(_ context.Context, title, body string) error {
+		send: func(_ context.Context, title, body, _ string) error {
 			sent = append(sent, sentNote{title, body})
 			return nil
 		}}

@@ -28,42 +28,61 @@ const windowsPowerShell = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powers
 // as coming from Windows PowerShell.
 const powerShellAppID = `{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe`
 
-// Send shows a notification with a title and body. It blocks until the notifier has
-// handed it over, at most a few seconds.
-func Send(ctx context.Context, title, body string) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+// Send shows a notification with a title and body. session, if not empty, is the cs
+// session it is about: on Windows, once SetupClick has run, clicking the toast selects
+// that session in cs and brings its terminal forward. It blocks until the notifier has
+// handed it over, at most a few seconds per try.
+func Send(ctx context.Context, title, body, session string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd, err := command(ctx, title, body)
-	if err != nil {
-		return err
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s: %v: %s", cmd.Path, err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return runRetrying(ctx, func() (*exec.Cmd, error) { return command(ctx, title, body, session) })
 }
 
-func command(ctx context.Context, title, body string) (*exec.Cmd, error) {
+// interopRetries is how many times a Windows program is started when WSL interop fails
+// to launch it ("UtilAcceptVsock: accept4 failed 110"), which happens often enough
+// under load to drop about one notification in three. Those failures happen before
+// the program runs, so a retry never shows a toast twice.
+const interopRetries = 5
+
+// runRetrying runs the command build makes, again after a WSL interop launch failure.
+func runRetrying(ctx context.Context, build func() (*exec.Cmd, error)) error {
+	var err error
+	for try := 0; try < interopRetries; try++ {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return err
+			case <-time.After(time.Duration(try) * 2 * time.Second):
+			}
+		}
+		var cmd *exec.Cmd
+		cmd, err = build()
+		if err != nil {
+			return err
+		}
+		out, runErr := cmd.CombinedOutput()
+		if runErr == nil {
+			return nil
+		}
+		err = fmt.Errorf("%s: %v: %s", cmd.Path, runErr, strings.TrimSpace(string(out)))
+		if !strings.Contains(string(out), "UtilAcceptVsock") {
+			return err
+		}
+	}
+	return err
+}
+
+func command(ctx context.Context, title, body, session string) (*exec.Cmd, error) {
 	switch {
 	case runtime.GOOS == "darwin":
 		script := fmt.Sprintf("display notification %s with title %s", appleScriptString(body), appleScriptString(title))
 		return exec.CommandContext(ctx, "osascript", "-e", script), nil
 	case isWSL():
-		ps, err := exec.LookPath("powershell.exe")
-		if err != nil {
-			if _, statErr := os.Stat(windowsPowerShell); statErr != nil {
-				return nil, ErrUnsupported
-			}
-			ps = windowsPowerShell
+		launch := ""
+		if session != "" && clickReady.Load() {
+			launch = clickURI(session)
 		}
-		cmd := exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(toastScript(title, body)))
-		// Started from a Linux directory, Windows programs run in a UNC path and some
-		// warn about it; a Windows drive avoids that.
-		if _, err := os.Stat("/mnt/c"); err == nil {
-			cmd.Dir = "/mnt/c"
-		}
-		return cmd, nil
+		return powerShell(ctx, toastScript(title, body, launch))
 	default:
 		ns, err := exec.LookPath("notify-send")
 		if err != nil {
@@ -71,6 +90,24 @@ func command(ctx context.Context, title, body string) (*exec.Cmd, error) {
 		}
 		return exec.CommandContext(ctx, ns, "--app-name=cs", title, body), nil
 	}
+}
+
+// powerShell runs a script with Windows PowerShell from WSL.
+func powerShell(ctx context.Context, script string) (*exec.Cmd, error) {
+	ps, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		if _, statErr := os.Stat(windowsPowerShell); statErr != nil {
+			return nil, ErrUnsupported
+		}
+		ps = windowsPowerShell
+	}
+	cmd := exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(script))
+	// Started from a Linux directory, Windows programs run in a UNC path and some
+	// warn about it; a Windows drive avoids that.
+	if _, err := os.Stat("/mnt/c"); err == nil {
+		cmd.Dir = "/mnt/c"
+	}
+	return cmd, nil
 }
 
 func isWSL() bool {
@@ -82,9 +119,16 @@ func isWSL() bool {
 }
 
 // toastScript is the PowerShell that shows a toast through the Windows Runtime API.
-func toastScript(title, body string) string {
+// launch, if not empty, is the URI a click on the toast opens.
+func toastScript(title, body, launch string) string {
 	var x strings.Builder
-	x.WriteString(`<toast><visual><binding template="ToastGeneric">`)
+	x.WriteString(`<toast`)
+	if launch != "" {
+		x.WriteString(` activationType="protocol" launch="`)
+		xml.EscapeText(&x, []byte(launch))
+		x.WriteString(`"`)
+	}
+	x.WriteString(`><visual><binding template="ToastGeneric">`)
 	for _, text := range []string{title, body} {
 		if text == "" {
 			continue

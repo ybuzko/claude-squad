@@ -34,7 +34,7 @@ type notifier struct {
 	last      map[*session.Instance]hookSig
 	pending   []notifyEvent
 	scheduled bool
-	send      func(ctx context.Context, title, body string) error
+	send      func(ctx context.Context, title, body, session string) error
 }
 
 type hookSig struct {
@@ -143,11 +143,11 @@ func (m *home) handleNotifyFlush() tea.Cmd {
 	if len(events) == 0 {
 		return nil
 	}
-	title, body := notification(events)
+	title, body, target := notification(events)
 	log.InfoLog.Printf("notify: %s: %s", title, strings.ReplaceAll(body, "\n", " | "))
 	send := n.send
 	return func() tea.Msg {
-		return notifySentMsg{err: send(m.ctx, title, body)}
+		return notifySentMsg{err: send(m.ctx, title, body, target)}
 	}
 }
 
@@ -165,7 +165,8 @@ func (m *home) handleNotifySent(msg notifySentMsg) tea.Cmd {
 }
 
 // notification words the events as one notification, sessions that need you first.
-func notification(events []notifyEvent) (title, body string) {
+// target is the session a click on it selects: the first one listed.
+func notification(events []notifyEvent) (title, body, target string) {
 	var blocked, idle []notifyEvent
 	for _, ev := range events {
 		if ev.blocked {
@@ -184,7 +185,7 @@ func notification(events []notifyEvent) (title, body string) {
 		if ev.inst.IsTicket() && ev.inst.IssueTitle != "" {
 			lines = append(lines, ev.inst.IssueTitle)
 		}
-		return title, strings.TrimSpace(strings.Join(lines, "\n"))
+		return title, strings.TrimSpace(strings.Join(lines, "\n")), ev.inst.Title
 	}
 	var parts []string
 	if len(blocked) > 0 {
@@ -195,14 +196,15 @@ func notification(events []notifyEvent) (title, body string) {
 	}
 	title = strings.Join(parts, ", ")
 	var lines []string
-	for _, ev := range append(blocked, idle...) {
+	ordered := append(blocked, idle...)
+	for _, ev := range ordered {
 		line := sessionName(ev.inst)
 		if ev.reason != "" {
 			line += ": " + ev.reason
 		}
 		lines = append(lines, truncate(line, 120))
 	}
-	return title, strings.Join(lines, "\n")
+	return title, strings.Join(lines, "\n"), ordered[0].inst.Title
 }
 
 func sessionName(inst *session.Instance) string {

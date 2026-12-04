@@ -251,7 +251,22 @@ turn (a `Stop` hook), with the reason or TL;DR line (`app/notify.go`, `notify/`)
   or the prompt was answered from the Claude app) is dropped.
 - WSL: a Windows toast through `powershell.exe` (WinRT API, shown as Windows
   PowerShell; about 1 s per toast, off the UI thread). macOS: `osascript`. Other
-  Linux: `notify-send`. Clicking the toast does not open the session.
+  Linux: `notify-send`. A launch that fails in WSL interop (`UtilAcceptVsock: accept4
+  failed 110`, about one toast in three under load) is retried up to 5 times; it fails
+  before PowerShell runs, so a retry never shows a toast twice.
+- Clicking a Windows toast selects its session in cs (the first one listed when several
+  are grouped) and brings the cs terminal forward (`notify/click.go`, `app/focus.go`).
+  At startup cs writes `~/.claude-squad/cs-focus.js` and registers the `cs-focus:` URI
+  scheme for the Windows user (HKCU\Software\Classes\cs-focus, no admin) to run it
+  with `wscript.exe` (no console window). Toasts carry `cs-focus:<session title>`
+  only once that registration succeeded. The script writes the name to
+  `~/.claude-squad/focus-request` (UTF-16), which the metadata tick (500 ms) takes and
+  selects, switching out of the archive view; a request older than a minute is dropped.
+  It then activates the window titled `cs (claude-squad)` (cs sets that title at start
+  and after every detach), or any Windows Terminal window if that title is not showing
+  (cs tab not the active tab, or `suppressApplicationTitle` on). It selects, it does
+  not attach, and while you are attached to a session the selection waits for the
+  detach. macOS and other Linux: clicks do nothing.
 
 Every Claude session cs launches also gets `--append-system-prompt` with `recap_prompt`
 (a final "TL;DR:" line each turn, for skimming previews); `"recap_prompt": "off"` turns
