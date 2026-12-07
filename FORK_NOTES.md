@@ -151,7 +151,8 @@ Linear poll the way ticket updates are delivered (`app/outbox.go`):
 `cs resume <name>...` resumes paused sessions without a prompt, as `r` does: it writes an
 empty `outbox/<name>.resume`. The resumed Claude sits idle, so this ignores
 `max_concurrent`, but no more than 3 sessions restore at once (each rebuilds a worktree
-and runs its setup command). A session that is not paused just has its file filed.
+and runs its setup command). A session that is not paused just has its file filed; an archived one is restored, as `r`
+in the archive does (a done ticket's session is reopened, so the poller leaves it).
 
 ## Archive
 

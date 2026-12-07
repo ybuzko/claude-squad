@@ -124,3 +124,21 @@ func TestQueuedResumeRestoresPausedSessionsAFewAtATime(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, sent, 5)
 }
+
+func TestQueuedResumeRestoresAnArchivedSession(t *testing.T) {
+	h := newPollHome(t)
+	done := ticket("TSA-7", session.Done, false)
+	done.Archived = true
+	h.archive.AddInstance(done)
+	path, err := QueueResume("TSA-7")
+	require.NoError(t, err)
+
+	cmds := h.deliverOutbox()
+	assert.Len(t, cmds, 1)
+	assert.NoFileExists(t, path)
+	assert.False(t, done.Archived)
+	assert.True(t, done.Reopened, "the poller leaves the done ticket's session alone")
+	assert.True(t, done.Restoring)
+	assert.Same(t, done, h.outboxTarget("tsa-7"), "back in the active list")
+	assert.Empty(t, h.archive.GetInstances())
+}

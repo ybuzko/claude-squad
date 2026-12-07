@@ -22,7 +22,7 @@ import (
 // move to outbox/sent.
 //
 // An empty <name>.resume file (`cs resume`) resumes a paused session without a prompt,
-// as `r` does. It does not count against max_concurrent, since the resumed Claude sits
+// as `r` does; an archived one is restored, as `r` in the archive does. It does not count against max_concurrent, since the resumed Claude sits
 // idle, but at most resumeLimit sessions are restored at once: each one rebuilds a
 // worktree and runs its setup command.
 
@@ -104,7 +104,12 @@ type outboxSentMsg struct {
 
 // outboxTarget finds the active session a queued file is for, by title or ticket id.
 func (m *home) outboxTarget(name string) *session.Instance {
-	for _, inst := range m.list.GetInstances() {
+	return findSession(m.list.GetInstances(), name)
+}
+
+// findSession finds the session with that title or ticket id, whatever the case.
+func findSession(instances []*session.Instance, name string) *session.Instance {
+	for _, inst := range instances {
 		if strings.EqualFold(inst.Title, name) || (inst.IssueID != "" && strings.EqualFold(inst.IssueID, name)) {
 			return inst
 		}
@@ -159,6 +164,19 @@ func (m *home) deliverOutbox() []tea.Cmd {
 		}
 		path := filepath.Join(dir, e.Name())
 		inst := m.outboxTarget(strings.TrimSuffix(e.Name(), ext))
+		if inst == nil && ext == outboxResumeExt {
+			// An archived session comes back as `r` in the archive brings it.
+			if archived := findSession(m.archive.GetInstances(), strings.TrimSuffix(e.Name(), ext)); archived != nil {
+				if restoring >= resumeLimit {
+					continue
+				}
+				markOutboxSent(path)
+				restoring++
+				reopen(archived)
+				cmds = append(cmds, m.restoreSession(archived, "", "cs resume"))
+				continue
+			}
+		}
 		if inst == nil {
 			if !m.outboxWarned[path] {
 				if m.outboxWarned == nil {

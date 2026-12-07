@@ -124,7 +124,7 @@ var (
 
 	resumeCmd = &cobra.Command{
 		Use:   "resume <session title or ticket id>...",
-		Short: "Ask the running cs to resume paused sessions, without a prompt (as r does); at most 3 restore at once",
+		Short: "Ask the running cs to resume paused or archived sessions, without a prompt (as r does); at most 3 restore at once",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for _, name := range args {
