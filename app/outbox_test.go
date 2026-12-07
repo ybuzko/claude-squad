@@ -82,3 +82,45 @@ func TestDeliverOutboxWaitsForIdleSessionsAndCapacity(t *testing.T) {
 	assert.FileExists(t, paths[1])
 	assert.FileExists(t, paths[4], "a message for an unknown session waits")
 }
+
+func TestQueuedResumeRestoresPausedSessionsAFewAtATime(t *testing.T) {
+	h := newPollHome(t)
+	h.dispatcher.cfg.Linear.MaxConcurrent = 1
+	busy := ticket("TSA-1", session.Running, true)
+	h.list.AddInstance(busy)
+	require.NoError(t, status.Write("TSA-1", status.Status{State: status.StateRunning}))
+	var paused []*session.Instance
+	for _, name := range []string{"TSA-2", "TSA-3", "TSA-4", "TSA-5"} {
+		inst := ticket(name, session.Paused, true)
+		h.list.AddInstance(inst)
+		paused = append(paused, inst)
+	}
+	_, err := QueueResume("../x")
+	assert.Error(t, err)
+	var paths []string
+	for _, name := range []string{"TSA-1", "tsa-2", "TSA-3", "TSA-4", "TSA-5"} {
+		p, err := QueueResume(name)
+		require.NoError(t, err)
+		paths = append(paths, p)
+	}
+
+	// max_concurrent is used up by the working session, but a resume without a prompt
+	// leaves Claude idle, so it goes anyway: resumeLimit at a time.
+	cmds := h.deliverOutbox()
+	assert.Len(t, cmds, resumeLimit)
+	assert.NoFileExists(t, paths[0], "a session that is not paused needs nothing")
+	for k, inst := range paused[:resumeLimit] {
+		assert.True(t, inst.Restoring)
+		assert.NoFileExists(t, paths[k+1])
+	}
+	assert.FileExists(t, paths[4], "waits for a restore slot")
+	assert.Empty(t, h.deliverOutbox())
+
+	paused[0].Restoring = false
+	paused[0].SetStatus(session.Ready)
+	assert.Len(t, h.deliverOutbox(), 1)
+	assert.NoFileExists(t, paths[4])
+	sent, err := filepath.Glob(filepath.Join(filepath.Dir(paths[0]), outboxSentName, "*.resume"))
+	require.NoError(t, err)
+	assert.Len(t, sent, 5)
+}

@@ -122,6 +122,22 @@ var (
 		},
 	}
 
+	resumeCmd = &cobra.Command{
+		Use:   "resume <session title or ticket id>...",
+		Short: "Ask the running cs to resume paused sessions, without a prompt (as r does); at most 3 restore at once",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			for _, name := range args {
+				path, err := app.QueueResume(name)
+				if err != nil {
+					return err
+				}
+				fmt.Println("queued:", path)
+			}
+			return nil
+		},
+	}
+
 	resetCmd = &cobra.Command{
 		Use:   "reset",
 		Short: "Reset all stored instances",
@@ -242,6 +258,7 @@ func init() {
 	rootCmd.AddCommand(resetCmd)
 	rootCmd.AddCommand(hookCmd)
 	rootCmd.AddCommand(sendCmd)
+	rootCmd.AddCommand(resumeCmd)
 }
 
 func main() {

@@ -20,11 +20,18 @@ import (
 // delivers what it can the way ticket updates are delivered: paused sessions are
 // resumed with the prompt, idle ones get it typed in, busy ones wait. Delivered files
 // move to outbox/sent.
+//
+// An empty <name>.resume file (`cs resume`) resumes a paused session without a prompt,
+// as `r` does. It does not count against max_concurrent, since the resumed Claude sits
+// idle, but at most resumeLimit sessions are restored at once: each one rebuilds a
+// worktree and runs its setup command.
 
 const (
-	outboxDirName  = "outbox"
-	outboxSentName = "sent"
-	outboxFileExt  = ".md"
+	outboxDirName   = "outbox"
+	outboxSentName  = "sent"
+	outboxFileExt   = ".md"
+	outboxResumeExt = ".resume"
+	resumeLimit     = 3
 )
 
 // OutboxDir is where queued messages wait.
@@ -60,6 +67,24 @@ func QueueMessage(name, prompt string) (string, error) {
 		return "", err
 	}
 	return path, os.Rename(tmp, path)
+}
+
+// QueueResume asks the running cs to resume the paused session with that title or
+// ticket id, without a prompt. It returns the file written.
+func QueueResume(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
+		return "", fmt.Errorf("invalid session name %q", name)
+	}
+	dir, err := OutboxDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, name+outboxResumeExt)
+	return path, os.WriteFile(path, nil, 0o644)
 }
 
 // flattenPrompt makes a message one line: a newline typed into the input box would
@@ -115,17 +140,25 @@ func (m *home) deliverOutbox() []tea.Cmd {
 		}
 	}
 
+	restoring := 0
+	for _, inst := range m.list.GetInstances() {
+		if inst.Restoring {
+			restoring++
+		}
+	}
+
 	var cmds []tea.Cmd
 	persist := false
 	for _, e := range entries {
-		if room <= 0 {
-			break
+		ext := filepath.Ext(e.Name())
+		if e.IsDir() || (ext != outboxFileExt && ext != outboxResumeExt) {
+			continue
 		}
-		if e.IsDir() || !strings.HasSuffix(e.Name(), outboxFileExt) {
+		if ext == outboxFileExt && room <= 0 {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		inst := m.outboxTarget(strings.TrimSuffix(e.Name(), outboxFileExt))
+		inst := m.outboxTarget(strings.TrimSuffix(e.Name(), ext))
 		if inst == nil {
 			if !m.outboxWarned[path] {
 				if m.outboxWarned == nil {
@@ -137,6 +170,19 @@ func (m *home) deliverOutbox() []tea.Cmd {
 			continue
 		}
 		if m.delivering[inst] || inst.Restoring || inst.Pausing || inst.Status == session.Loading || inst.Attached() {
+			continue
+		}
+		if ext == outboxResumeExt {
+			if !inst.Paused() {
+				markOutboxSent(path) // already running: nothing to do
+				continue
+			}
+			if restoring >= resumeLimit {
+				continue
+			}
+			markOutboxSent(path)
+			restoring++
+			cmds = append(cmds, m.resumeInBackground(inst, "", "cs resume"))
 			continue
 		}
 		raw, err := os.ReadFile(path)
@@ -203,8 +249,9 @@ func markOutboxSent(path string) {
 	if err := os.MkdirAll(sent, 0o755); err != nil {
 		log.WarningLog.Printf("outbox: %v", err)
 	}
-	name := strings.TrimSuffix(filepath.Base(path), outboxFileExt)
-	dest := filepath.Join(sent, name+"-"+time.Now().Format("20060102-150405")+outboxFileExt)
+	ext := filepath.Ext(path)
+	name := strings.TrimSuffix(filepath.Base(path), ext)
+	dest := filepath.Join(sent, name+"-"+time.Now().Format("20060102-150405")+ext)
 	if err := os.Rename(path, dest); err != nil {
 		log.WarningLog.Printf("outbox: filing %s as sent: %v", filepath.Base(path), err)
 		// Never leave it to be delivered again.
