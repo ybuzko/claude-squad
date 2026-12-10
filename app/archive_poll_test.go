@@ -101,7 +101,7 @@ func TestFailedArchiveGoesBackToActiveList(t *testing.T) {
 	inst := ticket("TSA-1", session.Ready, true)
 	h.list.AddInstance(inst)
 
-	h.archiveSession(inst, true)
+	h.archiveSession(inst, "test", true)
 	require.NotNil(t, h.archive.FindByTitle("TSA-1"))
 
 	h.handleSessionArchived(sessionArchivedMsg{instance: inst, err: assert.AnError, prevInView: true})

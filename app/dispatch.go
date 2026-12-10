@@ -161,7 +161,7 @@ func (m *home) handlePollDone(msg linearPollDoneMsg) tea.Cmd {
 	plan := planView(msg.view, m.list.GetInstances(), m.archive.GetInstances())
 	persist = persist || plan.changed
 	for _, inst := range plan.archive {
-		cmds = append(cmds, m.archiveSession(inst, true))
+		cmds = append(cmds, m.archiveSession(inst, leftViewReason(inst, msg.live), true))
 	}
 	if len(plan.archive) > 0 {
 		cmds = append(cmds, m.instanceChanged())
@@ -181,6 +181,21 @@ func (m *home) handlePollDone(msg linearPollDoneMsg) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// leftViewReason says why the poller archives inst: its ticket left the view, and what
+// the ticket looks like in Linear now, so the log tells a closed ticket from a reassigned
+// one.
+func leftViewReason(inst *session.Instance, live []linear.Issue) string {
+	k := slices.IndexFunc(live, func(is linear.Issue) bool { return ticketMatches(inst, is) })
+	if k < 0 {
+		return "ticket left the view; not found in Linear"
+	}
+	assignee := live[k].Assignee
+	if assignee == "" {
+		assignee = "nobody"
+	}
+	return fmt.Sprintf("ticket left the view; Linear: %s, assigned to %s", live[k].StateName, assignee)
+}
+
 // applyTicketStates marks instances Done (or un-Done, if a ticket was reopened)
 // from fresh Linear state. A session the user brought back by hand (Reopened) keeps its
 // live status. Returns true if anything changed.
@@ -198,9 +213,11 @@ func (m *home) applyTicketStates(live []linear.Issue) bool {
 		done := m.dispatcher.rule.IsDone(is)
 		switch {
 		case done && !inst.Reopened && inst.Status != session.Done && inst.Status != session.Paused:
+			log.InfoLog.Printf("%s: marked done (Linear: %s)", inst.Title, is.StateName)
 			inst.SetStatus(session.Done)
 			changed = true
 		case !done && inst.Status == session.Done:
+			log.InfoLog.Printf("%s: no longer done (Linear: %s)", inst.Title, is.StateName)
 			inst.SetStatus(session.Ready)
 			changed = true
 		}
@@ -315,6 +332,11 @@ func (m *home) spawnTicket(issue linear.Issue, inView bool) (tea.Cmd, error) {
 		return nil, err
 	}
 	instance.InView = inView
+	reason := "t key"
+	if inView {
+		reason = "new ticket in the view"
+	}
+	log.InfoLog.Printf("%s: creating (%s; Linear: %s)", instance.Title, reason, issue.StateName)
 	// The triage reads every comment so far; only later ones are updates.
 	instance.LinearSeenAt = time.Now()
 
@@ -458,6 +480,7 @@ func planView(view []linear.Issue, active, archived []*session.Instance) viewPla
 		present := inView[inst.IssueID]
 		switch {
 		case present && !inst.InView:
+			log.InfoLog.Printf("%s: ticket is in the view", inst.Title)
 			inst.InView = true
 			plan.changed = true
 		case !present && inst.InView:
@@ -481,6 +504,7 @@ func planView(view []linear.Issue, active, archived []*session.Instance) viewPla
 		case present && !inst.InView:
 			restore[inst.IssueID] = true
 		case !present && inst.InView:
+			log.InfoLog.Printf("%s: ticket left the view (session already archived)", inst.Title)
 			inst.InView = false
 			plan.changed = true
 		}
@@ -514,6 +538,15 @@ func refreshTicketDetails(issues []linear.Issue, lists ...[]*session.Instance) b
 				log.InfoLog.Printf("%s: ticket %s is now %s", inst.Title, inst.IssueID, is.Identifier)
 				inst.IssueID, inst.IssueURL = is.Identifier, is.URL
 				changed = true
+			}
+			if inst.IssueState != is.StateName {
+				log.InfoLog.Printf("%s: ticket state %q -> %q", inst.Title, inst.IssueState, is.StateName)
+			}
+			if inst.IssueTitle != is.Title {
+				log.InfoLog.Printf("%s: ticket title %q -> %q", inst.Title, inst.IssueTitle, is.Title)
+			}
+			if inst.IssueDueDate != is.DueDate {
+				log.InfoLog.Printf("%s: ticket due date %q -> %q", inst.Title, inst.IssueDueDate, is.DueDate)
 			}
 			if inst.IssueTitle != is.Title || inst.IssueDueDate != is.DueDate || inst.IssueState != is.StateName {
 				inst.IssueTitle, inst.IssueDueDate, inst.IssueState = is.Title, is.DueDate, is.StateName

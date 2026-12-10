@@ -32,6 +32,8 @@ type Issue struct {
 	StateType string
 	// DueDate is the issue's due date as YYYY-MM-DD, or empty when none is set.
 	DueDate string
+	// Assignee is the assignee's name, or empty when unassigned.
+	Assignee string
 }
 
 type Client struct {
@@ -142,6 +144,9 @@ type issueNode struct {
 		Name string `json:"name"`
 		Type string `json:"type"`
 	} `json:"state"`
+	Assignee *struct {
+		Name string `json:"name"`
+	} `json:"assignee"`
 }
 
 func (n issueNode) toIssue() Issue {
@@ -154,7 +159,15 @@ func (n issueNode) toIssue() Issue {
 		StateName:  n.State.Name,
 		StateType:  n.State.Type,
 		DueDate:    n.DueDate,
+		Assignee:   n.assigneeName(),
 	}
+}
+
+func (n issueNode) assigneeName() string {
+	if n.Assignee == nil {
+		return ""
+	}
+	return n.Assignee.Name
 }
 
 type issueConnection struct {
@@ -165,7 +178,7 @@ type issueConnection struct {
 	} `json:"pageInfo"`
 }
 
-const issueFields = `id identifier title url dueDate state { id name type }`
+const issueFields = `id identifier title url dueDate state { id name type } assignee { name }`
 
 const viewIssuesQuery = `query ViewIssues($viewId: String!, $after: String) {
   customView(id: $viewId) {

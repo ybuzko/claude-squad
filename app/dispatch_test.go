@@ -96,3 +96,13 @@ func TestStatusKey(t *testing.T) {
 	assert.Equal(t, "TSA-1", (&session.Instance{Title: "TSA-1", IssueID: "TSA-1"}).StatusKey())
 	assert.Equal(t, "session-scratch", (&session.Instance{Title: "scratch"}).StatusKey())
 }
+
+func TestLeftViewReasonSaysWhatTheTicketIsNow(t *testing.T) {
+	inst := &session.Instance{Title: "TSA-345", IssueID: "TSA-345", IssueUUID: "u-345"}
+
+	assert.Equal(t, "ticket left the view; Linear: Done, assigned to Yaroslav Buzko",
+		leftViewReason(inst, []linear.Issue{{ID: "u-345", Identifier: "TSA-345", StateName: "Done", Assignee: "Yaroslav Buzko"}}))
+	assert.Equal(t, "ticket left the view; Linear: Triage, assigned to nobody",
+		leftViewReason(inst, []linear.Issue{{ID: "u-345", Identifier: "TSA-345", StateName: "Triage"}}))
+	assert.Equal(t, "ticket left the view; not found in Linear", leftViewReason(inst, nil))
+}

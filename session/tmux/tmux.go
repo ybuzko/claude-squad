@@ -543,7 +543,6 @@ func (t *TmuxSession) Attach() (chan struct{}, error) {
 	start := time.Now()
 	undivert, err := termio.Divert(func(b []byte) {
 		if time.Since(start) < 50*time.Millisecond {
-			log.InfoLog.Printf("nuked first stdin: %s", b)
 			return
 		}
 		// Ctrl+Q leaves the session.

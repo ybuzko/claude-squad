@@ -88,7 +88,11 @@ var (
 				log.ErrorLog.Printf("failed to stop daemon: %v", err)
 			}
 
-			return app.Run(ctx, program, autoYes, linearFlag)
+			log.InfoLog.Printf("cs %s started (pid %d, linear %v)", version, os.Getpid(), linearEnabled)
+			err := app.Run(ctx, program, autoYes, linearFlag)
+			log.InfoLog.Printf("cs exited (pid %d)", os.Getpid())
+			fmt.Println("log: " + log.FileFor(time.Now()))
+			return err
 		},
 	}
 
@@ -113,10 +117,13 @@ var (
 				}
 				msg = string(in)
 			}
+			log.Initialize(false)
 			path, err := app.QueueMessage(args[0], msg)
 			if err != nil {
 				return err
 			}
+			// The message itself goes into the session's transcript once delivered.
+			log.InfoLog.Printf("cs send: queued %s (%d chars)", filepath.Base(path), len(msg))
 			fmt.Println("queued:", path)
 			return nil
 		},
@@ -127,11 +134,13 @@ var (
 		Short: "Ask the running cs to resume paused or archived sessions, without a prompt (as r does); at most 3 restore at once",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			log.Initialize(false)
 			for _, name := range args {
 				path, err := app.QueueResume(name)
 				if err != nil {
 					return err
 				}
+				log.InfoLog.Printf("cs resume: queued %s", filepath.Base(path))
 				fmt.Println("queued:", path)
 			}
 			return nil
@@ -145,6 +154,7 @@ var (
 			log.Initialize(false)
 			defer log.Close()
 
+			log.InfoLog.Printf("cs reset: deleting every stored session, tmux session and worktree")
 			state := config.LoadState()
 			storage, err := session.NewStorage(state)
 			if err != nil {

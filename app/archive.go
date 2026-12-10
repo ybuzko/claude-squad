@@ -80,12 +80,9 @@ func (m *home) resumePrompt(issueID string) string {
 // archiveSession moves a session into the archive right away, then pauses it
 // and stops its tmux session in the background. auto marks an archive triggered by
 // the ticket leaving the view; a manual one keeps InView, so a ticket archived by hand
-// while still in the view is not restored until it leaves and comes back.
-func (m *home) archiveSession(inst *session.Instance, auto bool) tea.Cmd {
-	reason := "D key"
-	if auto {
-		reason = "ticket left the view"
-	}
+// while still in the view is not restored until it leaves and comes back. reason, what
+// asked for the archive, goes to the log.
+func (m *home) archiveSession(inst *session.Instance, reason string, auto bool) tea.Cmd {
 	log.InfoLog.Printf("%s: archiving (%s)", inst.Title, reason)
 	prevInView := inst.InView
 	m.list.Remove(inst)
@@ -183,6 +180,8 @@ func (m *home) handleSessionArchived(msg sessionArchivedMsg) tea.Cmd {
 		inst.InView = msg.prevInView
 		m.list.AddInstance(inst)()
 		cmds = append(cmds, m.handleError(fmt.Errorf("archiving %s failed, kept it active: %w", inst.Title, msg.err)))
+	} else {
+		log.InfoLog.Printf("%s: archived", msg.instance.Title)
 	}
 	if err := m.saveInstances(); err != nil {
 		cmds = append(cmds, m.handleError(err))
@@ -261,6 +260,7 @@ func (m *home) handleResumePrompt(msg resumePromptMsg) tea.Cmd {
 // deleteArchived permanently removes an archived session: record, branch and status
 // file. The Claude transcript under ~/.claude/projects is left alone.
 func (m *home) deleteArchived(inst *session.Instance) tea.Cmd {
+	log.InfoLog.Printf("%s: deleting for good (D in the archive; branch %s)", inst.Title, inst.Branch)
 	m.archive.Remove(inst)
 	if err := status.Remove(inst.StatusKey()); err != nil {
 		log.WarningLog.Printf("could not remove status for %s: %v", inst.Title, err)

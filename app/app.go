@@ -73,6 +73,9 @@ const (
 type home struct {
 	ctx context.Context
 
+	// attachedTitle is the session open in the terminal, for the log line on detach.
+	attachedTitle string
+
 	// -- Storage and Configuration --
 
 	program string
@@ -365,6 +368,8 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.menu.ClearKeydown()
 		return m, nil
 	case sessionDetachedMsg:
+		log.InfoLog.Printf("%s: closed", m.attachedTitle)
+		m.attachedTitle = ""
 		m.state = stateDefault
 		m.repaintPending = true
 		// The session may have retitled the terminal while it was open.
@@ -379,10 +384,12 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if msg.err != nil {
 			// Start failed — remove the instance from the list and show the error.
+			log.ErrorLog.Printf("%s: start failed, removed: %v", inst.Title, msg.err)
 			m.list.Kill()
 			return m, tea.Batch(tea.WindowSize(), m.instanceChanged(), m.handleError(msg.err))
 		}
 
+		log.InfoLog.Printf("%s: started (branch %s)", inst.Title, inst.Branch)
 		// Save after successful start.
 		if err := m.saveInstances(); err != nil {
 			return m, m.handleError(err)
@@ -482,6 +489,7 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			return m, m.handleError(fmt.Errorf("deleting %s: %w", msg.title, msg.err))
 		}
+		log.InfoLog.Printf("%s: deleted", msg.title)
 		return m, nil
 	case ticketLookupDoneMsg:
 		if msg.err != nil {
@@ -599,6 +607,11 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Handle instance changed after confirmation action
 		return m, m.instanceChanged()
 	case instanceStartedMsg:
+		if msg.err != nil {
+			log.ErrorLog.Printf("%s: start failed, removed: %v", msg.instance.Title, msg.err)
+		} else {
+			log.InfoLog.Printf("%s: started (branch %s)", msg.instance.Title, msg.instance.Branch)
+		}
 		if msg.autoSpawned {
 			// Ticket sessions must not hijack what the user is looking at: keep the
 			// current selection, skip the help overlay, and just dismiss Claude's trust
@@ -738,6 +751,7 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			}
 			return m, tea.Batch(cmds...)
 		}
+		log.InfoLog.Printf("t key: looking up %s", identifier)
 		return m, tea.Batch(closeCmd, m.lookupTicketCmd(identifier))
 	}
 
@@ -780,6 +794,7 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 				return m, tea.Batch(tea.WindowSize(), initialSearch)
 			}
 
+			log.InfoLog.Printf("%s: creating (n key)", instance.Title)
 			// Set Loading status and finalize into the list immediately
 			instance.SetStatus(session.Loading)
 			m.newInstanceFinalizer()
@@ -870,6 +885,9 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 						selected.Program = selectedProgram
 					}
 					selected.Prompt = prompt
+					// The prompt itself lands in the session's transcript.
+					log.InfoLog.Printf("%s: creating (N key; branch %q, program %q, prompt of %d chars)",
+						selected.Title, selectedBranch, selected.Program, len(prompt))
 
 					// Finalize into list and start
 					selected.SetStatus(session.Loading)
@@ -893,6 +911,7 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 				}
 
 				// Regular flow: instance already running, just send prompt
+				log.InfoLog.Printf("%s: sending a prompt of %d chars (prompt box)", selected.Title, len(prompt))
 				if err := selected.SendPrompt(prompt); err != nil {
 					return m, m.handleError(err)
 				}
@@ -1065,7 +1084,7 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		// Permanent deletion lives in the archive view.
 		message := fmt.Sprintf("[!] Archive session '%s'? (context kept; `a` shows the archive)", selected.Title)
 		return m, m.confirmThen(message, func() tea.Cmd {
-			return tea.Batch(m.archiveSession(selected, false), m.instanceChanged())
+			return tea.Batch(m.archiveSession(selected, "D key", false), m.instanceChanged())
 		})
 	case keys.KeySubmit:
 		selected := m.list.GetSelectedInstance()
@@ -1075,6 +1094,7 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 
 		// Create the push action as a tea.Cmd
 		pushAction := func() tea.Msg {
+			log.InfoLog.Printf("%s: committing and pushing branch %s (P key)", selected.Title, selected.Branch)
 			// Default commit message with timestamp
 			commitMsg := fmt.Sprintf("[claudesquad] update from '%s' on %s", selected.Title, time.Now().Format(time.RFC822))
 			worktree, err := selected.GetGitWorktree()
@@ -1084,6 +1104,7 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			if err = worktree.PushChanges(commitMsg, true); err != nil {
 				return err
 			}
+			log.InfoLog.Printf("%s: pushed branch %s", selected.Title, selected.Branch)
 			return nil
 		}
 
@@ -1166,6 +1187,8 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 					m.handleError(err)
 					return
 				}
+				log.InfoLog.Printf("%s: opened its terminal tab", selected.Title)
+				m.attachedTitle = selected.Title
 				m.detachWait = ch
 			})
 			return m, nil
@@ -1179,6 +1202,9 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 				m.handleError(err)
 				return
 			}
+			// What is typed in there goes into the session's transcript.
+			log.InfoLog.Printf("%s: opened", selected.Title)
+			m.attachedTitle = selected.Title
 			m.detachWait = ch
 		})
 		return m, nil

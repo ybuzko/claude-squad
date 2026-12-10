@@ -16,6 +16,7 @@ Where the fork hooks in. Keep this table current when rebasing.
 | Instance struct + `Status` enum | `session/instance.go` — `Running/Ready/Loading/Paused` as ints | `Blocked`, `Done` appended (JSON-compatible); `IssueID`, `IssueUUID`, `IssueURL`, `ClaudeSessionID` fields |
 | Persistence | `session/storage.go` `InstanceData` → `~/.claude-squad/state.json` `instances[]` | mirrors the new fields, incl. `archived`, `archived_at`, `in_view`; archived instances live in the same array. Every save goes through `home.saveInstances()` (active list + archive): saving `m.list` alone would drop the archive |
 | Instance creation | `app/app.go` `KeyNew`: `session.NewInstance` → `list.AddInstance` (finalizer) → `SetStatus(Loading)` → finalizer → background `Start(true)` → `instanceStartedMsg` | `app/dispatch.go` reuses exactly this path; `instanceStartedMsg.autoSpawned` suppresses focus steal + help overlay |
+| Logging | `log/log.go`: one file, `$TMPDIR/claudesquad.log`, lost when the machine restarts | monthly files under `~/.claude-squad/logs/` (`cs-2026-12.log`), kept forever, opened per write so the TUI, the daemon and `cs send`/`resume`/`reset` share them; see "Action log" |
 | Tick loop | `app/app.go`: `previewTickMsg` (100 ms, redraw) and `tickUpdateMetadataCmd` → `metadataUpdateDoneMsg` (500 ms; `HasUpdated()` + git diff per instance in goroutines, then sets `Running`/`Ready` on the main thread) | status-file read rides the 500 ms tick; diff stats (`git add -N .` + `git diff`, ~0.1–0.15 s CPU each in the backend repo) are throttled per instance by `session/diff_schedule.go`: selected every 5 s, others only after activity (pane or hook status changed) at most every 5 s, else every 60 s — upstream ran them for every instance every 500 ms, ~0.6 core per idle session; the diff base is the merge base of HEAD and `origin/HEAD` (or the spawn base ref) when that is newer than the worktree's creation commit (`git.diffBase`), since agents rebase onto origin/main and diffing against the creation commit counted all of main's changes since; `metadataUpdateDoneMsg` prefers hook state over the pane-diff heuristic; a third chained cmd (`linearPollTickMsg`) polls Linear |
 | Status heuristic | `session/tmux/tmux.go` `HasUpdated()` — sha256 of `capture-pane`; changed → `Running`, else `Ready` | unchanged; used only for instances without a status file |
 | tmux session | `tmux new-session -d -s claudesquad_<title> -c <worktree> <program>` | `-e CS_STATUS_KEY=<key>` on every session (see the status contract), plus `-e CS_ISSUE_ID=<id>` for ticket instances; Claude commands get `--remote-control=<name>` (`Instance.withRemoteControl`: "TSA-196 <ticket title>" for tickets, the title otherwise), on first start and on resume, so every session shows up in claude.ai and the Claude app |
@@ -188,6 +189,27 @@ with `D`, restored only with `r` in the archive, and resume with `claude -c`.
   Claude transcript under `~/.claude/projects/` stays; transcripts are only kept forever
   if `cleanupPeriodDays` in `~/.claude/settings.json` is large (default 30 days).
 - Archived branches exist only in `spawn.repo_path`; deleting branches there loses them.
+
+## Action log
+
+`~/.claude-squad/logs/cs-YYYY-MM.log` records everything cs does to sessions and
+tickets, with what triggered it, and is never rotated away or deleted. Answering "how
+did this session get archived?" should take one `grep TSA-345 ~/.claude-squad/logs/*`.
+
+- **Sessions:** created (`n`, `N`, `t`, new ticket in the view), started or failed,
+  opened and closed, prompt sent from the prompt box (length only), pushed (`P`),
+  paused, resumed, archived and restored (with the key or event that asked), deleted
+  for good, auto-yes Enter presses, trust prompts dismissed.
+- **Tickets:** in or out of the view, state, title and due-date changes, marked done
+  or no longer done, id changes. An archive by the poller names the ticket's current
+  Linear state and assignee (`ticket left the view; Linear: Done, assigned to ...`).
+- **Messages:** `cs send` / `cs resume` queueing, outbox deliveries, Linear comments
+  and PR news sent to a session, desktop notifications.
+- **cs itself:** start and exit (version, pid), `cs reset`, every error shown in the TUI.
+
+Left out: what goes into Claude Code's own transcript (prompt text, what the agent did,
+what was typed into an open session), and view-only keys (moving the cursor, sorting,
+reordering, toggling the archive view, help).
 
 ## Ticket updates (`linear.watch_updates`)
 

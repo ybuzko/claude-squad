@@ -646,7 +646,9 @@ func (i *Instance) TapEnter() {
 	}
 	if err := i.tmuxSession.TapEnter(); err != nil {
 		log.ErrorLog.Printf("error tapping enter: %v", err)
+		return
 	}
+	log.InfoLog.Printf("%s: auto-yes: pressed enter on a prompt", i.Title)
 }
 
 // Attached reports whether the session is open in the terminal. The TUI keeps running
