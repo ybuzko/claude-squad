@@ -39,7 +39,8 @@ func (m *home) watchedTickets(now time.Time) (ids []string, since time.Time, see
 	}
 	since = now
 	for _, inst := range m.list.GetInstances() {
-		if inst.IssueUUID == "" {
+		// A review session is not working the ticket; see reviews.go.
+		if inst.IssueUUID == "" || inst.ForReview {
 			continue
 		}
 		if inst.LinearSeenAt.IsZero() {
@@ -70,6 +71,9 @@ func (m *home) deliverTicketUpdates(comments []linear.Comment) []tea.Cmd {
 	var cmds []tea.Cmd
 	persist := false
 	for _, inst := range m.list.GetInstances() {
+		if inst.ForReview {
+			continue
+		}
 		var news []linear.Comment
 		for _, c := range byIssue[inst.IssueUUID] {
 			if c.CreatedAt.After(inst.LinearSeenAt) {

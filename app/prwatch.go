@@ -242,6 +242,12 @@ func (m *home) prNewsFor(inst *session.Instance, states map[string]github.PRStat
 			continue
 		}
 		switch {
+		case st.Others:
+			// A PR the session looked at or reviewed: telling it to fix CI would have it
+			// push to someone else's branch.
+			log.InfoLog.Printf("%s: not watching %s, someone else raised it", inst.Title, pr.URL)
+			pr.Closed = true
+			changed = true
 		case st.Merged && st.MergedAt.After(inst.PRWatchSince):
 			news = append(news, prNews{url: pr.URL, merged: true,
 				text: strings.ReplaceAll(cfg.MergedPrompt, "{PR_URL}", pr.URL)})

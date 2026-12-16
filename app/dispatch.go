@@ -158,6 +158,9 @@ func (m *home) handlePollDone(msg linearPollDoneMsg) tea.Cmd {
 		persist = true
 	}
 
+	if m.claimReviewSessions(msg.view) {
+		persist = true
+	}
 	plan := planView(msg.view, m.list.GetInstances(), m.archive.GetInstances())
 	persist = persist || plan.changed
 	for _, inst := range plan.archive {
@@ -308,6 +311,16 @@ func ticketBranchName(prefix string, issue linear.Issue) string {
 // inView marks a ticket that came from the view, so the poller archives the session
 // once the ticket leaves it; `t` spawns pass false and the next poll settles it.
 func (m *home) spawnTicket(issue linear.Issue, inView bool) (tea.Cmd, error) {
+	reason := "t key"
+	if inView {
+		reason = "new ticket in the view"
+	}
+	program := strings.ReplaceAll(m.dispatcher.cfg.Spawn.Program, "{ISSUE_ID}", issue.Identifier)
+	return m.spawnTicketWith(issue, inView, program, reason)
+}
+
+// spawnTicketWith is spawnTicket with the command to run and the reason for the log.
+func (m *home) spawnTicketWith(issue linear.Issue, inView bool, program, reason string) (tea.Cmd, error) {
 	d := m.dispatcher
 	if inst, _ := m.findTicketSession(issue); inst != nil {
 		return nil, fmt.Errorf("an instance for %s already exists (%s)", issue.Identifier, inst.Title)
@@ -317,7 +330,7 @@ func (m *home) spawnTicket(issue linear.Issue, inView bool) (tea.Cmd, error) {
 	instance, err := session.NewInstance(session.InstanceOptions{
 		Title:         issue.Identifier,
 		Path:          d.cfg.Spawn.RepoPath,
-		Program:       strings.ReplaceAll(d.cfg.Spawn.Program, "{ISSUE_ID}", issue.Identifier),
+		Program:       program,
 		NewBranchName: ticketBranchName(d.cfg.Spawn.BranchPrefix, issue),
 		BaseRef:       "origin/main",
 		IssueID:       issue.Identifier,
@@ -332,12 +345,8 @@ func (m *home) spawnTicket(issue linear.Issue, inView bool) (tea.Cmd, error) {
 		return nil, err
 	}
 	instance.InView = inView
-	reason := "t key"
-	if inView {
-		reason = "new ticket in the view"
-	}
 	log.InfoLog.Printf("%s: creating (%s; Linear: %s)", instance.Title, reason, issue.StateName)
-	// The triage reads every comment so far; only later ones are updates.
+	// The session reads every comment so far; only later ones are updates.
 	instance.LinearSeenAt = time.Now()
 
 	finalize := m.list.AddInstance(instance)

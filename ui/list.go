@@ -498,6 +498,9 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	if i.IsTicket() && i.IssueTitle != "" {
 		subtitle = i.IssueTitle
 		icon = ""
+		if i.ForReview {
+			subtitle = fmt.Sprintf("review #%d: %s", i.ReviewPR, i.IssueTitle)
+		}
 	}
 
 	remainingWidth := r.width

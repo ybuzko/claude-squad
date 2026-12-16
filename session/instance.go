@@ -107,6 +107,11 @@ type Instance struct {
 	// live status like any other instead of the Done label. Cleared when the ticket is
 	// no longer done, so the next Done shows again.
 	Reopened bool
+	// ForReview marks a session that is here only to review someone else's PR for the
+	// ticket: started or restored by the review watcher, its ticket not in the
+	// Linear view. Archiving clears it. ReviewPR is the number of the PR it was last given.
+	ForReview bool
+	ReviewPR  int
 	// Restoring is true while an archived instance is being brought back (worktree,
 	// setup command, tmux). Not persisted.
 	Restoring bool
@@ -164,6 +169,8 @@ func (i *Instance) ToInstanceData() InstanceData {
 		ArchivedAt:      i.ArchivedAt,
 		InView:          i.InView,
 		Reopened:        i.Reopened,
+		ForReview:       i.ForReview,
+		ReviewPR:        i.ReviewPR,
 		LinearSeenAt:    i.LinearSeenAt,
 		PRs:             i.PRs,
 		PRWatchSince:    i.PRWatchSince,
@@ -219,6 +226,8 @@ func FromInstanceData(data InstanceData) (*Instance, error) {
 		LinearSeenAt:    data.LinearSeenAt,
 		InView:          data.InView,
 		Reopened:        data.Reopened,
+		ForReview:       data.ForReview,
+		ReviewPR:        data.ReviewPR,
 		PRs:             data.PRs,
 		PRWatchSince:    data.PRWatchSince,
 
@@ -368,10 +377,10 @@ func (i *Instance) launchCommand(program string) string {
 	}
 	var flags string
 	if !hasFlag("--remote-control", "--rc") {
-		flags += " --remote-control=" + shellQuote(i.remoteControlName())
+		flags += " --remote-control=" + ShellQuote(i.remoteControlName())
 	}
 	if appendedSystemPrompt != "" && !hasFlag("--append-system-prompt", "--append-system-prompt-file") {
-		flags += " --append-system-prompt " + shellQuote(appendedSystemPrompt)
+		flags += " --append-system-prompt " + ShellQuote(appendedSystemPrompt)
 	}
 	end := strings.IndexAny(program, " \t")
 	if end < 0 {
@@ -389,8 +398,8 @@ func (i *Instance) remoteControlName() string {
 	return i.Title
 }
 
-// shellQuote quotes s as one word for sh, which runs the command tmux is given.
-func shellQuote(s string) string {
+// ShellQuote quotes s as one word for sh, which runs the command tmux is given.
+func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 

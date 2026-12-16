@@ -91,6 +91,8 @@ type home struct {
 	dispatcher *dispatcher
 	// prWatch follows the PRs sessions open. nil when pr_watch is disabled.
 	prWatch *prWatcher
+	// reviews has other people's PRs reviewed. nil when review_watch is disabled.
+	reviews *reviewWatcher
 	// outboxWarned holds the queued messages already reported as having no session.
 	outboxWarned map[string]bool
 	// notifier shows desktop notifications. nil when notify is "off".
@@ -178,6 +180,11 @@ func newHome(ctx context.Context, program string, autoYes bool, forceLinear bool
 		return nil, err
 	}
 
+	reviews, err := newReviewWatcher(appConfig, dispatcher)
+	if err != nil {
+		return nil, err
+	}
+
 	// Load application state
 	appState := config.LoadState()
 
@@ -202,6 +209,7 @@ func newHome(ctx context.Context, program string, autoYes bool, forceLinear bool
 		appState:     appState,
 		dispatcher:   dispatcher,
 		prWatch:      newPRWatcher(appConfig),
+		reviews:      reviews,
 		notifier:     newNotifier(appConfig),
 		focusRequest: focusRequestPath(),
 		delivering:   make(map[*session.Instance]bool),
@@ -329,6 +337,7 @@ func (m *home) Init() tea.Cmd {
 		// First Linear poll runs immediately; subsequent ones follow the configured interval.
 		m.runPollCmd(),
 		m.runPRPollCmd(),
+		m.runReviewPollCmd(),
 		// A notification click finds the cs window by this title.
 		tea.SetWindowTitle(notify.WindowTitle),
 		m.setupClickCmd(),
@@ -475,6 +484,12 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.runPRPollCmd()
 	case prPollDoneMsg:
 		return m, m.handlePRPollDone(msg)
+	case reviewPollTickMsg:
+		return m, m.runReviewPollCmd()
+	case reviewPollDoneMsg:
+		return m, m.handleReviewPollDone(msg)
+	case reviewSentMsg:
+		return m, m.handleReviewSent(msg)
 	case notifyFlushMsg:
 		return m, m.handleNotifyFlush()
 	case notifySentMsg:
@@ -613,6 +628,7 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			log.InfoLog.Printf("%s: started (branch %s)", msg.instance.Title, msg.instance.Branch)
 		}
 		if msg.autoSpawned {
+			reviewCmd := m.reviewStarted(msg.instance, msg.err)
 			// Ticket sessions must not hijack what the user is looking at: keep the
 			// current selection, skip the help overlay, and just dismiss Claude's trust
 			// prompt so the triage command gets through.
@@ -623,12 +639,12 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if previous != nil && previous != msg.instance {
 					m.list.SelectInstance(previous)
 				}
-				return m, tea.Batch(m.handleError(msg.err), m.instanceChanged())
+				return m, tea.Batch(reviewCmd, m.handleError(msg.err), m.instanceChanged())
 			}
 			if err := m.saveInstances(); err != nil {
-				return m, m.handleError(err)
+				return m, tea.Batch(reviewCmd, m.handleError(err))
 			}
-			return m, tea.Batch(tea.WindowSize(), m.instanceChanged(), m.trustPromptCheckCmd(msg.instance, 0))
+			return m, tea.Batch(reviewCmd, tea.WindowSize(), m.instanceChanged(), m.trustPromptCheckCmd(msg.instance, 0))
 		}
 
 		// Select the instance that just started (or failed)
@@ -1195,6 +1211,7 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		}
 		// Opening the session is the human touch the update marker waits for.
 		selected.NewsAt = time.Time{}
+		m.noteReviewOpened(selected)
 		// Show help screen before attaching
 		m.showHelpScreen(helpTypeInstanceAttach{}, func() {
 			ch, err := m.list.Attach()

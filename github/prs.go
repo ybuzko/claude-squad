@@ -27,6 +27,8 @@ type PRState struct {
 	// Closed is true for a PR closed without merging.
 	Closed  bool
 	HeadSHA string
+	// Others is true for a PR someone else raised.
+	Others bool
 	// Failed names the checks that failed on the head commit; Running counts the ones
 	// still going.
 	Failed  []string
@@ -73,7 +75,7 @@ func fetchBatch(ctx context.Context, refs []PRRef, out map[string]PRState) error
 	return nil
 }
 
-const prFields = `state mergedAt headRefOid
+const prFields = `state mergedAt headRefOid viewerDidAuthor
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
         __typename
         ... on CheckRun { name status conclusion }
@@ -96,7 +98,9 @@ type prNode struct {
 	State      string    `json:"state"`
 	MergedAt   time.Time `json:"mergedAt"`
 	HeadRefOid string    `json:"headRefOid"`
-	Commits    struct {
+	// Mine is a pointer so that a missing answer is not taken for "someone else's".
+	Mine    *bool `json:"viewerDidAuthor"`
+	Commits struct {
 		Nodes []struct {
 			Commit struct {
 				StatusCheckRollup *struct {
@@ -151,6 +155,7 @@ func stateOf(n *prNode) PRState {
 		MergedAt: n.MergedAt,
 		Closed:   n.State == "CLOSED",
 		HeadSHA:  n.HeadRefOid,
+		Others:   n.Mine != nil && !*n.Mine,
 	}
 	failed := make(map[string]bool)
 	for _, c := range n.Commits.Nodes {

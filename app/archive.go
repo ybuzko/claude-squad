@@ -88,6 +88,7 @@ func (m *home) archiveSession(inst *session.Instance, reason string, auto bool) 
 	m.list.Remove(inst)
 	inst.Archived = true
 	inst.ArchivedAt = time.Now()
+	inst.ForReview = false
 	if auto {
 		inst.InView = false
 	}
@@ -192,7 +193,7 @@ func (m *home) handleSessionArchived(msg sessionArchivedMsg) tea.Cmd {
 func (m *home) handleResumeDone(msg resumeDoneMsg) tea.Cmd {
 	inst := msg.instance
 	inst.Restoring = false
-	var cmds []tea.Cmd
+	cmds := []tea.Cmd{m.reviewStarted(inst, msg.err)}
 	if msg.err != nil {
 		// The instance stays in the active list as paused; `r` retries.
 		log.ErrorLog.Printf("%s: resume failed: %v", inst.Title, msg.err)

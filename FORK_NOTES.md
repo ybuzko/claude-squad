@@ -264,6 +264,34 @@ whether or not Linear mode is on.
 - Archived sessions are not watched. Errors (no `gh`, GitHub down) go to the log and
   the next poll retries.
 
+## Review watcher (`review_watch.enabled`)
+
+Open PRs other people raised for the team's tickets are reviewed once each, in the
+ticket's session (`app/reviews.go`, `github/search.go`). Needs Linear mode, `repo` and
+`team`. The review itself is the user-level `review-ticket-pr` skill
+(`~/.claude/skills`, not in this repo); it stays in the session and posts nothing.
+
+- **Finding PRs:** every `poll_interval_sec` (default 150) a GitHub search lists open,
+  non-draft PRs by others that mention the team key. One counts when its **title or
+  branch** names a ticket; a mention in the body does not. PRs opened while cs was not
+  running are found at the next start. A draft is picked up once it is ready.
+- **Which session:** an archived session of the ticket is restored with the review prompt,
+  so its context is kept; an active one gets it like a Linear comment (idle: typed in,
+  paused: resumed, busy or open: a later poll); no session: a new one starts with it. With
+  several tickets named, one that has a session wins. `max_concurrent` applies, and
+  `instance_limit` for new sessions.
+- **Once per PR:** `~/.claude-squad/reviews.json` records each PR handed over, when the
+  session was up. New pushes are not reviewed. Delete a PR's entry (with cs closed) to
+  have it reviewed again. A start that fails is tried 3 times, then left until cs restarts.
+- **Review-only sessions** (`for_review` in state.json, "review #N:" in the list) are
+  those started or restored for a review whose ticket is not in the view. They get no new
+  Linear comments, whose prompt says to push the ticket ahead. If the ticket comes into
+  the view, the session becomes a regular one and gets `spawn.resume_prompt`. Otherwise it
+  is archived once its PRs are closed and an hour has passed since you last opened it.
+- The PR watcher drops PRs someone else raised, so no session is told to fix and push CI
+  on a colleague's branch.
+- `cs debug --reviews` lists what would be reviewed now, and where, without doing it.
+
 ## Desktop notifications (`notify`)
 
 A notification goes out when a session needs you (a `Notification` hook: permission
@@ -360,6 +388,13 @@ turn (`Stop`) from a resume (`SessionStart`).
     "poll_interval_sec": 300,
     "ci_failed_prompt": "CI is failing on your PR {PR_URL} (commit {SHA}): {CHECKS}. …",
     "merged_prompt": "Your PR {PR_URL} was merged. If the change only takes effect once deployed, …"
+  },
+  "review_watch": {
+    "enabled": true,
+    "repo": "loop-payments/backend",
+    "team": "TSA",
+    "poll_interval_sec": 150,
+    "prompt": "Use the review-ticket-pr skill to review {PR_URL}, a pull request someone else raised for {ISSUE_ID}. …"
   },
   "instance_limit": 50,
   "notify": "blocked+idle",

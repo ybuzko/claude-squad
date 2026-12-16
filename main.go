@@ -29,6 +29,7 @@ var (
 	autoYesFlag bool
 	daemonFlag  bool
 	linearFlag  bool
+	reviewsFlag bool
 	binName     string
 	rootCmd     = &cobra.Command{
 		Use:   "claude-squad",
@@ -231,6 +232,17 @@ var (
 				}
 			}
 
+			// What the review watcher would pick up, read-only.
+			if reviewsFlag {
+				var instances []session.InstanceData
+				if err := json.Unmarshal(config.LoadState().GetInstances(), &instances); err != nil {
+					return fmt.Errorf("reading sessions: %w", err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				return app.PreviewReviews(ctx, cfg, instances)
+			}
+
 			return nil
 		},
 	}
@@ -256,6 +268,9 @@ func init() {
 		"Enable the Linear dispatcher (same as linear.enabled=true in the config)")
 	debugCmd.Flags().BoolVar(&linearFlag, "linear", false,
 		"Also check the Linear view configured in linear.view_id")
+
+	debugCmd.Flags().BoolVar(&reviewsFlag, "reviews", false,
+		"Also list the pull requests review_watch would have reviewed now, and in which session")
 
 	// Hide the daemonFlag as it's only for internal use
 	err := rootCmd.Flags().MarkHidden("daemon")

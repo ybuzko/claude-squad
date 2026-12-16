@@ -38,6 +38,8 @@ type InstanceData struct {
 	ArchivedAt time.Time `json:"archived_at,omitempty"`
 	InView     bool      `json:"in_view,omitempty"`
 	Reopened   bool      `json:"reopened,omitempty"`
+	ForReview  bool      `json:"for_review,omitempty"`
+	ReviewPR   int       `json:"review_pr,omitempty"`
 
 	LinearSeenAt time.Time `json:"linear_seen_at,omitempty"`
 

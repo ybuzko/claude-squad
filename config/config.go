@@ -70,6 +70,21 @@ type PRWatchConfig struct {
 	MergedPrompt string `json:"merged_prompt,omitempty"`
 }
 
+// ReviewWatchConfig drives the review watcher: it has open pull requests other people
+// raised for the team's tickets reviewed, once each, in the ticket's session. It needs
+// Linear mode.
+type ReviewWatchConfig struct {
+	Enabled         bool `json:"enabled"`
+	PollIntervalSec int  `json:"poll_interval_sec,omitempty"`
+	// Repo is the GitHub repository to watch, owner/name.
+	Repo string `json:"repo,omitempty"`
+	// Team is the Linear team key; a PR counts when its title or branch names one of
+	// the team's tickets.
+	Team string `json:"team,omitempty"`
+	// Prompt asks for the review. {PR_URL} is the PR and {ISSUE_ID} the ticket.
+	Prompt string `json:"prompt,omitempty"`
+}
+
 // SpawnConfig describes how a ticket session is launched.
 type SpawnConfig struct {
 	// Program is the command run in the tmux session; {ISSUE_ID} is substituted.
@@ -102,10 +117,11 @@ type Config struct {
 	Profiles []Profile `json:"profiles,omitempty"`
 	// InstanceLimit caps the active instances the Linear dispatcher fills up to on its
 	// own. Instances you create by hand (n, N, t, restoring from the archive) may exceed it.
-	InstanceLimit int           `json:"instance_limit"`
-	Linear        LinearConfig  `json:"linear"`
-	Spawn         SpawnConfig   `json:"spawn"`
-	PRWatch       PRWatchConfig `json:"pr_watch"`
+	InstanceLimit int               `json:"instance_limit"`
+	Linear        LinearConfig      `json:"linear"`
+	Spawn         SpawnConfig       `json:"spawn"`
+	PRWatch       PRWatchConfig     `json:"pr_watch"`
+	ReviewWatch   ReviewWatchConfig `json:"review_watch"`
 	// RecapPrompt is appended to Claude Code's system prompt in every session cs
 	// launches, asking for a one-line TL;DR at the end of each turn so the preview of
 	// any session shows where it stands. "off" disables it.
@@ -146,6 +162,9 @@ const (
 		"set up a watcher that follows the deploy until it is live and then verify the effect. If no " +
 		"deploy is needed, go on with the next steps of the work. Anything that needs my approval " +
 		"(writes to tenants, posts, ticket updates) still waits for my go."
+	defaultReviewWatchIntervalSec = 150
+	defaultReviewPrompt           = "Use the review-ticket-pr skill to review {PR_URL}, a pull request someone else " +
+		"raised for {ISSUE_ID}. Keep the review in this session: do not post it, push to the PR or change the ticket."
 	defaultRecapPrompt = "The user runs many sessions side by side and skims the end of each one. " +
 		"End every turn with a final line that starts with \"TL;DR:\" and says in one sentence where " +
 		"things stand and what, if anything, you need from the user."
@@ -186,6 +205,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.PRWatch.MergedPrompt == "" {
 		c.PRWatch.MergedPrompt = defaultMergedPrompt
+	}
+	if c.ReviewWatch.PollIntervalSec <= 0 {
+		c.ReviewWatch.PollIntervalSec = defaultReviewWatchIntervalSec
+	}
+	if c.ReviewWatch.Prompt == "" {
+		c.ReviewWatch.Prompt = defaultReviewPrompt
 	}
 	if c.RecapPrompt == "" {
 		c.RecapPrompt = defaultRecapPrompt
