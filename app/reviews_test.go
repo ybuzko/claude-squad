@@ -192,3 +192,32 @@ func TestPRWatchDropsOtherPeoplesPRs(t *testing.T) {
 	assert.Empty(t, runAll(h.handlePRPollDone(prPollDoneMsg{states: states})))
 	assert.True(t, inst.PRs[0].Closed)
 }
+
+func TestReviewSkipsPRsOfDoneTicketsUntilReopened(t *testing.T) {
+	h := newReviewHome(t)
+	state := map[string]string{"TSA-1": "completed", "TSA-2": "started"}
+	h.reviews.done = linear.DoneRule{StateTypes: []string{"completed", "canceled"}}
+	h.reviews.lookup = func(_ context.Context, id string) (linear.Issue, error) {
+		return linear.Issue{Identifier: id, StateType: state[id]}, nil
+	}
+	h.reviews.search = func(context.Context, string, string) ([]github.OpenPR, error) {
+		return []github.OpenPR{
+			{URL: reviewURL, Title: "TSA-1 stale"},
+			{URL: reviewURL + "1", Title: "TSA-1 and TSA-2"},
+		}, nil
+	}
+	h.ctx = context.Background()
+	found := func() []reviewJob {
+		h.reviews.polling = false
+		return h.runReviewPollCmd()().(reviewPollDoneMsg).jobs
+	}
+
+	jobs := found()
+	require.Len(t, jobs, 1)
+	assert.Equal(t, reviewURL+"1", jobs[0].pr.URL)
+	require.Len(t, jobs[0].issues, 1)
+	assert.Equal(t, "TSA-2", jobs[0].issues[0].Identifier)
+
+	state["TSA-1"] = "started"
+	assert.Len(t, found(), 2)
+}

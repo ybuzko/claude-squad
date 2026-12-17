@@ -274,7 +274,9 @@ ticket's session (`app/reviews.go`, `github/search.go`). Needs Linear mode, `rep
 - **Finding PRs:** every `poll_interval_sec` (default 150) a GitHub search lists open,
   non-draft PRs by others that mention the team key. One counts when its **title or
   branch** names a ticket; a mention in the body does not. PRs opened while cs was not
-  running are found at the next start. A draft is picked up once it is ready.
+  running are found at the next start. A draft is picked up once it is ready. A PR whose
+  tickets are all done (`done_state_types`) is skipped as likely abandoned, and reviewed
+  if a ticket is reopened.
 - **Which session:** an archived session of the ticket is restored with the review prompt,
   so its context is kept; an active one gets it like a Linear comment (idle: typed in,
   paused: resumed, busy or open: a later poll); no session: a new one starts with it. With

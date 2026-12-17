@@ -69,6 +69,7 @@ type reviewWatcher struct {
 	search func(ctx context.Context, repo, term string) ([]github.OpenPR, error)
 	states func(context.Context, []github.PRRef) (map[string]github.PRState, error)
 	lookup func(ctx context.Context, identifier string) (linear.Issue, error)
+	done   linear.DoneRule
 }
 
 // reviewJob is a PR to review and the tickets it names, the main one first.
@@ -114,6 +115,7 @@ func newReviewWatcher(cfg *config.Config, d *dispatcher) (*reviewWatcher, error)
 		search:   github.SearchOpenPRs,
 		states:   github.FetchPRs,
 		lookup:   d.client.IssueByIdentifier,
+		done:     d.rule,
 	}, nil
 }
 
@@ -220,6 +222,11 @@ func (m *home) runReviewPollCmd() tea.Cmd {
 				issue, err := w.lookup(ctx, id)
 				if err != nil {
 					log.WarningLog.Printf("review watch: looking up %s for %s: %v", id, pr.URL, err)
+					continue
+				}
+				// A PR still open after its ticket was closed is most likely abandoned. It is
+				// not recorded, so it is reviewed if the ticket is reopened.
+				if w.done.IsDone(issue) {
 					continue
 				}
 				job.issues = append(job.issues, issue)
@@ -487,6 +494,8 @@ func PreviewReviews(ctx context.Context, cfg *config.Config, instances []session
 	if err != nil {
 		return err
 	}
+	client := linear.NewClient(cfg.LinearAPIKey())
+	done := linear.DoneRule{StateTypes: cfg.Linear.DoneStateTypes, StateIDs: cfg.Linear.DoneStateIDs}
 	for _, pr := range prs {
 		ids := reviewTickets(pr, rc.Team)
 		if len(ids) == 0 {
@@ -496,8 +505,21 @@ func PreviewReviews(ctx context.Context, cfg *config.Config, instances []session
 		if r := records[pr.URL]; r != nil {
 			action = "already reviewed in " + r.Session
 		} else {
+			var open []string
+			for _, id := range ids {
+				issue, err := client.IssueByIdentifier(ctx, id)
+				if err != nil {
+					return fmt.Errorf("looking up %s: %w", id, err)
+				}
+				if !done.IsDone(issue) {
+					open = append(open, id)
+				}
+			}
+			if len(open) == 0 {
+				action = "skipped: ticket is done"
+			}
 			for _, d := range instances {
-				if slices.Contains(ids, d.IssueID) {
+				if slices.Contains(open, d.IssueID) {
 					action = "send to session " + d.Title
 					if d.Archived {
 						action = "restore archived session " + d.Title
