@@ -25,7 +25,7 @@ Where the fork hooks in. Keep this table current when rebasing.
 | Config | `config/config.go`, `~/.claude-squad/config.json`, `cs debug` | `linear`, `spawn`, `instance_limit` sections |
 | List rendering | `ui/list.go` `List.items` (user-ordered via J/K), `InstanceRenderer.Render` glyph by status, header `" Instances "` | urgency sort (working, including resuming/pausing → blocked → idle → paused → done; working first so the sessions that flip state all the time stay together at the top instead of jumping around a long idle list; idle sessions most recently idle first, by `StatusChangedAt`, taken from the hook timestamp for ticket sessions), header counts; `home`/`end` jump to first/last; `s` cycles the order (default, A-Z, Z-A by title, numbers by value so TSA-99 sorts before TSA-100; the header shows `(A-Z)`/`(Z-A)`; J/K is off while sorted, and the hand-made order is what gets saved and comes back; the archive view has its own `s`); compact two-line rows (ticket rows: `TSA-123 · <Linear state> (due 10/5)` over the ticket title, refreshed every poll, states containing "blocked" in red; other rows keep the branch); a left click selects a session (`List.ItemAtRow`), scrolled window that follows the selection with `↑/↓ N more` hints (upstream overflowed the viewport); the mouse wheel scrolls whichever pane is under the pointer, and over the list it moves the window without changing the selection (`List.ScrollBy`) until another session is selected (upstream's wheel always scrolled the preview) |
 | Trust prompt | `Instance.CheckAndHandleTrustPrompt()` exists upstream but is never called | called on a backoff (1–21 s) after auto-spawn; moves the selection to "Yes, I trust this folder" before confirming, since current Claude Code defaults to "No, exit" |
-| Entry point | `main.go` cobra root; requires cwd to be a git repo | `--linear` flag; `cs hook` subcommand; cwd check relaxed when `spawn.repo_path` is set |
+| Entry point | `main.go` cobra root; requires cwd to be a git repo | `--linear` flag; `cs hook`, `cs send`, `cs resume` and `cs watch` subcommands; errors exit 1 (upstream printed them and exited 0); `cs hook` never fails, it logs; cwd check relaxed when `spawn.repo_path` is set |
 
 Rendering fixes over upstream: the frame is sized to exactly the terminal height
 (upstream was always one line over, and bubbletea drops lines from the *top* of a frame
@@ -157,8 +157,17 @@ Linear poll the way ticket updates are delivered (`app/outbox.go`):
   delivered if the session is restored.
 - A message starts work, so each poll delivers only while fewer than
   `linear.max_concurrent` sessions are working; the rest follow as those finish.
-- The prompt is flattened to one line. A second `cs send` to the same session before
-  delivery replaces the first. Delivered files move to `outbox/sent/<name>-<time>.md`.
+- The prompt is flattened to one line. A message already waiting is never replaced:
+  a second `cs send` to the same session fails (exit 1) and prints the waiting message,
+  who queued it and when, so the sender can drop its draft, merge the two and send the
+  result with `--force`, or wait. `cs send --show <name>` prints what is waiting,
+  `cs send --cancel <name>` drops it (filed as `-cancelled`). Each file starts with a
+  `<!-- cs-send from="…" queued="…" -->` line (the sender is its CS_STATUS_KEY, or
+  `terminal`) that is never typed in. Files are created with a hard link from a temp
+  file, so two senders cannot both win. Delivered files move to
+  `outbox/sent/<name>-<time>.md`.
+- At most one message per session per poll; `<name>.md` sorts before a Slack watch
+  wake-up (`<name>~watch-<id>.md`, see below), so the session's own message goes first.
 - Linear mode only: the outbox rides the Linear poll.
 
 `cs resume <name>...` resumes paused sessions without a prompt, as `r` does: it writes an
@@ -166,6 +175,47 @@ empty `outbox/<name>.resume`. The resumed Claude sits idle, so this ignores
 `max_concurrent`, but no more than 3 sessions restore at once (each rebuilds a worktree
 and runs its setup command). A session that is not paused just has its file filed; an archived one is restored, as `r`
 in the archive does (a done ticket's session is reopened, so the poller leaves it).
+
+## Slack thread watcher (`slack_watch.enabled`)
+
+Wakes a session when someone replies to a Slack thread it is waiting on. Loop won't
+approve a Slack app, so cs cannot call Slack: the poll runs through Claude Code's
+claude.ai Slack connector in a headless `claude -p`.
+
+- **Queue:** `~/.claude-squad/watches.json` (package `watch`), changed only under an
+  flock on `watches.lock`, since `cs hook`, `cs watch` and the TUI all write it.
+- **Registering:** `cs hook` adds a watch when a cs session's PostToolUse is a Slack
+  `slack_send_message_draft` or `slack_send_message` (any server whose tool names end
+  that way) that did not report an error. A draft starts in phase `draft` (waiting for
+  you to post it, possibly edited; 3 days); a post by the session starts in `replies`
+  (7 days). A second draft in the same thread replaces the text looked for.
+  `cs watch add <permalink> [--note …]` registers by hand, `cs watch done <id>` closes
+  (a session can close only its own), `cs watch list [--all]` shows them.
+- **Polling** (`app/slackwatch.go`, every `poll_interval_sec`, default 300 s, only while
+  a watch is active): one `claude -p --model haiku` for all watches, from
+  `~/.claude-squad/slackwatch`, with skills off, no built-in tools but ToolSearch, a
+  short system prompt, the Slack read tools allowed, the write tools denied, and
+  `--json-schema` output. `--bare` and `--strict-mcp-config` both drop the claude.ai
+  connectors, so the poll still loads every connector's server instructions (~60k
+  tokens): ~$0.015 and ~15 s per poll (tested 2026-12-21). `slack_watch.mcp_config`
+  (with `tool_prefix`) can point the poller at a Slack MCP server of its own instead.
+- **Checking:** the model only fetches and labels. cs keeps per watch the newest ts seen
+  and counts only messages newer than it (malformed ts are skipped and logged); a
+  posted draft must be newer than the draft and, with `my_user_id` set, yours. The
+  model marks noise (acknowledgements, emoji only, bots, nudges and bumps including
+  yours, unrelated side chatter; never your other messages or @-mentions of you, and
+  "when unsure, relevant"); noise is marked seen, wakes nobody, and is logged with the
+  model's reason. Use the detailed read format: the concise one leaves out message ts.
+- **Waking:** a watch with relevant new replies queues `outbox/<title>~watch-<id>.md`
+  with `wake_prompt`, which carries no Slack text (the session reads the thread with
+  its own tools) and says that a reply never grants a permission. An identical wake-up
+  already waiting is left alone; one for a watch closed in the meantime is dropped.
+- **Ending:** archiving a session closes its watches (`inactive`) and drops its queued
+  wake-ups; restoring does not bring them back. A poll also closes watches whose session
+  is gone, and expires old ones.
+- **Logging:** every registration, posted draft, ignored reply (with reason), wake-up,
+  ending, and each poll's cost and tokens, plus a running daily total. Failed polls back
+  off (doubling up to an hour); the third in a row sends one desktop notification.
 
 ## Archive
 
@@ -409,6 +459,13 @@ turn (`Stop`) from a resume (`SessionStart`).
     "team": "TSA",
     "poll_interval_sec": 150,
     "prompt": "Use the review-ticket-pr skill to review {PR_URL}, a pull request someone else raised for {ISSUE_ID}. …"
+  },
+  "slack_watch": {
+    "enabled": true,
+    "poll_interval_sec": 300,
+    "model": "haiku",
+    "my_user_id": "U0BLCUVJ4GY",
+    "wake_prompt": "There are new replies on the Slack thread you are watching (watch {ID}): {WHERE}. …"
   },
   "instance_limit": 50,
   "notify": "blocked+idle",

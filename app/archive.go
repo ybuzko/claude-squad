@@ -94,6 +94,8 @@ func (m *home) archiveSession(inst *session.Instance, reason string, auto bool) 
 	}
 	m.archive.Prepend(inst)
 	m.tabbedWindow.CleanupTerminalForInstance(inst.Title)
+	// Nothing should wake an archived session, and restoring it does not bring them back.
+	endSessionWatches(inst, "session archived ("+reason+")")
 
 	var cmds []tea.Cmd
 	if err := m.saveInstances(); err != nil {

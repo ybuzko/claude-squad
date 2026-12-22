@@ -4,9 +4,12 @@ import (
 	"claude-squad/config"
 	"claude-squad/log"
 	"claude-squad/session"
+	"claude-squad/watch"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -31,7 +34,10 @@ const (
 	outboxSentName  = "sent"
 	outboxFileExt   = ".md"
 	outboxResumeExt = ".resume"
-	resumeLimit     = 3
+	// outboxWatchSep joins a session title and a watch id in a wake-up's file name:
+	// <title>~watch-<id>.md. It sorts after ".", so a session's own message goes first.
+	outboxWatchSep = "~watch-"
+	resumeLimit    = 3
 )
 
 // OutboxDir is where queued messages wait.
@@ -43,16 +49,127 @@ func OutboxDir() (string, error) {
 	return filepath.Join(dir, outboxDirName), nil
 }
 
+// outboxHeader is the first line of a queued message: who queued it and when, so a
+// sender that finds a message already waiting can see whose it is. It is never typed in.
+var outboxHeaderRE = regexp.MustCompile(`^<!-- cs-send from="([^"]*)" queued="([^"]*)" -->\n?`)
+
+// QueuedMessage is a message waiting in the outbox.
+type QueuedMessage struct {
+	Path     string
+	From     string
+	QueuedAt time.Time
+	Text     string
+}
+
+// QueuedError is returned when a message is already waiting for the session: a new one
+// is refused unless forced, so nothing queued is silently dropped.
+type QueuedError struct{ Existing QueuedMessage }
+
+func (e *QueuedError) Error() string {
+	q := e.Existing
+	when := "at an unknown time"
+	if !q.QueuedAt.IsZero() {
+		when = q.QueuedAt.Format("2006-01-02 15:04:05 MST")
+	}
+	from := q.From
+	if from == "" {
+		from = "unknown"
+	}
+	return fmt.Sprintf("a message is already queued for this session (from %s, %s; %s):\n\n%s\n\n"+
+		"Not replaced. To send yours instead, or a version that merges both, run cs send again with --force; "+
+		"to drop the waiting one, cs send --cancel; or wait until it is delivered.", from, when, q.Path, q.Text)
+}
+
 // QueueMessage stores a prompt for the session with that title or ticket id; the
-// running cs delivers it on a later poll. A message already waiting for the session is
-// replaced. It returns the file written.
-func QueueMessage(name, prompt string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
-		return "", fmt.Errorf("invalid session name %q", name)
+// running cs delivers it on a later poll. from says who queued it (a session key, or
+// "terminal"). A message already waiting for the session is kept and a *QueuedError
+// returned, unless force is set: then the new message replaces it. It returns the file
+// written.
+func QueueMessage(name, prompt, from string, force bool) (string, error) {
+	path, err := outboxPath(name, outboxFileExt)
+	if err != nil {
+		return "", err
 	}
 	if flattenPrompt(prompt) == "" {
 		return "", fmt.Errorf("empty message for %s", name)
+	}
+	created, err := writeOutboxFile(path, prompt, from, force)
+	if err != nil {
+		return "", err
+	}
+	if !created {
+		existing, rerr := readOutboxFile(path)
+		if rerr != nil {
+			return "", rerr
+		}
+		return "", &QueuedError{Existing: existing}
+	}
+	return path, nil
+}
+
+// QueuedFor returns the message waiting for the session, or nil.
+func QueuedFor(name string) (*QueuedMessage, error) {
+	path, err := outboxPath(name, outboxFileExt)
+	if err != nil {
+		return nil, err
+	}
+	q, err := readOutboxFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &q, nil
+}
+
+// CancelQueued drops the message waiting for the session, filing it under outbox/sent
+// as cancelled. It returns the message, or nil when none was waiting.
+func CancelQueued(name string) (*QueuedMessage, error) {
+	q, err := QueuedFor(name)
+	if err != nil || q == nil {
+		return nil, err
+	}
+	fileOutbox(q.Path, "-cancelled")
+	return q, nil
+}
+
+// QueueWatchWake queues the prompt that wakes a session for watch id. Each watch has its
+// own file, so wake-ups never collide with other messages; one already waiting for the
+// same watch is the same prompt, so it is left alone. It reports whether a file was
+// written.
+func QueueWatchWake(title, id, prompt string) (bool, error) {
+	path, err := outboxPath(title+outboxWatchSep+id, outboxFileExt)
+	if err != nil {
+		return false, err
+	}
+	return writeOutboxFile(path, prompt, "slack watch "+id, false)
+}
+
+// DropWatchWakes removes the wake-ups waiting for a session, e.g. when it is archived.
+// It returns how many there were.
+func DropWatchWakes(title string) int {
+	dir, err := OutboxDir()
+	if err != nil {
+		return 0
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, globEscape(title)+outboxWatchSep+"*"+outboxFileExt))
+	for _, p := range matches {
+		fileOutbox(p, "-dropped")
+	}
+	return len(matches)
+}
+
+func globEscape(s string) string {
+	r := strings.NewReplacer(`*`, `\*`, `?`, `\?`, `[`, `\[`, `\`, `\\`)
+	return r.Replace(s)
+}
+
+// outboxPath validates a session name and returns its outbox file, creating the dir.
+func outboxPath(name, ext string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
+		return "", fmt.Errorf("invalid session name %q", name)
 	}
 	dir, err := OutboxDir()
 	if err != nil {
@@ -61,29 +178,65 @@ func QueueMessage(name, prompt string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, name+outboxFileExt)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(prompt), 0o644); err != nil {
-		return "", err
+	return filepath.Join(dir, name+ext), nil
+}
+
+// writeOutboxFile writes the message with its header. Without force it only creates
+// the file (atomically: two senders cannot both win) and reports false when one is
+// already there.
+func writeOutboxFile(path, prompt, from string, force bool) (bool, error) {
+	if from == "" {
+		from = "unknown"
 	}
-	return path, os.Rename(tmp, path)
+	header := fmt.Sprintf("<!-- cs-send from=%q queued=%q -->\n", strings.ReplaceAll(from, `"`, "'"), time.Now().Format(time.RFC3339))
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".queue-*")
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(header + prompt); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		return false, err
+	}
+	_ = os.Chmod(tmp.Name(), 0o644)
+	if force {
+		return true, os.Rename(tmp.Name(), path)
+	}
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// readOutboxFile reads a queued message, header split off. Files written before the
+// header existed are all text.
+func readOutboxFile(path string) (QueuedMessage, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return QueuedMessage{}, err
+	}
+	q := QueuedMessage{Path: path, Text: string(raw)}
+	if m := outboxHeaderRE.FindStringSubmatch(q.Text); m != nil {
+		q.From = m[1]
+		q.QueuedAt, _ = time.Parse(time.RFC3339, m[2])
+		q.Text = q.Text[len(m[0]):]
+	}
+	return q, nil
 }
 
 // QueueResume asks the running cs to resume the paused session with that title or
 // ticket id, without a prompt. It returns the file written.
 func QueueResume(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
-		return "", fmt.Errorf("invalid session name %q", name)
-	}
-	dir, err := OutboxDir()
+	path, err := outboxPath(name, outboxResumeExt)
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, name+outboxResumeExt)
 	return path, os.WriteFile(path, nil, 0o644)
 }
 
@@ -154,6 +307,11 @@ func (m *home) deliverOutbox() []tea.Cmd {
 
 	var cmds []tea.Cmd
 	persist := false
+	// One message per session per poll: a session's own message goes first (it sorts
+	// first), a watch wake-up at its next idle moment.
+	served := make(map[*session.Instance]bool)
+	var watches []watch.Watch
+	watchesLoaded := false
 	for _, e := range entries {
 		ext := filepath.Ext(e.Name())
 		if e.IsDir() || (ext != outboxFileExt && ext != outboxResumeExt) {
@@ -163,7 +321,11 @@ func (m *home) deliverOutbox() []tea.Cmd {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		inst := m.outboxTarget(strings.TrimSuffix(e.Name(), ext))
+		title, watchID := strings.TrimSuffix(e.Name(), ext), ""
+		if i := strings.Index(title, outboxWatchSep); i > 0 && ext == outboxFileExt {
+			title, watchID = title[:i], title[i+len(outboxWatchSep):]
+		}
+		inst := m.outboxTarget(title)
 		if inst == nil && ext == outboxResumeExt {
 			// An archived session comes back as `r` in the archive brings it.
 			if archived := findSession(m.archive.GetInstances(), strings.TrimSuffix(e.Name(), ext)); archived != nil {
@@ -187,7 +349,7 @@ func (m *home) deliverOutbox() []tea.Cmd {
 			}
 			continue
 		}
-		if m.delivering[inst] || inst.Restoring || inst.Pausing || inst.Status == session.Loading || inst.Attached() {
+		if served[inst] || m.delivering[inst] || inst.Restoring || inst.Pausing || inst.Status == session.Loading || inst.Attached() {
 			continue
 		}
 		if ext == outboxResumeExt {
@@ -203,16 +365,29 @@ func (m *home) deliverOutbox() []tea.Cmd {
 			cmds = append(cmds, m.resumeInBackground(inst, "", "cs resume"))
 			continue
 		}
-		raw, err := os.ReadFile(path)
+		q, err := readOutboxFile(path)
 		if err != nil {
 			log.WarningLog.Printf("outbox: reading %s: %v", e.Name(), err)
 			continue
 		}
-		prompt := flattenPrompt(string(raw))
+		prompt := flattenPrompt(q.Text)
 		if prompt == "" {
 			markOutboxSent(path)
 			continue
 		}
+		if watchID != "" {
+			if !watchesLoaded {
+				watches, _ = watch.Load()
+				watchesLoaded = true
+			}
+			if !watchActive(watches, watchID) {
+				// Closed since it was queued (answered, archived, expired): nothing to wake for.
+				log.InfoLog.Printf("%s: dropping the wake-up for watch %s, which is no longer active", inst.Title, watchID)
+				fileOutbox(path, "-stale")
+				continue
+			}
+		}
+		served[inst] = true
 		if inst.Paused() {
 			// Filed as sent before the resume starts, so a slow resume cannot deliver twice.
 			markOutboxSent(path)
@@ -261,15 +436,28 @@ func (m *home) handleOutboxSent(msg outboxSentMsg) tea.Cmd {
 	return nil
 }
 
+func watchActive(ws []watch.Watch, id string) bool {
+	for _, w := range ws {
+		if w.ID == id {
+			return w.Active()
+		}
+	}
+	return false
+}
+
 // markOutboxSent moves a delivered message to outbox/sent, stamped with the time.
-func markOutboxSent(path string) {
+func markOutboxSent(path string) { fileOutbox(path, "") }
+
+// fileOutbox moves a queued file to outbox/sent, stamped with the time and suffix
+// ("-cancelled", "-dropped", ...), so the outbox keeps a record of everything queued.
+func fileOutbox(path, suffix string) {
 	sent := filepath.Join(filepath.Dir(path), outboxSentName)
 	if err := os.MkdirAll(sent, 0o755); err != nil {
 		log.WarningLog.Printf("outbox: %v", err)
 	}
 	ext := filepath.Ext(path)
 	name := strings.TrimSuffix(filepath.Base(path), ext)
-	dest := filepath.Join(sent, name+"-"+time.Now().Format("20060102-150405")+ext)
+	dest := filepath.Join(sent, name+"-"+time.Now().Format("20060102-150405")+suffix+ext)
 	if err := os.Rename(path, dest); err != nil {
 		log.WarningLog.Printf("outbox: filing %s as sent: %v", filepath.Base(path), err)
 		// Never leave it to be delivered again.

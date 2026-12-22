@@ -91,6 +91,8 @@ type home struct {
 	dispatcher *dispatcher
 	// prWatch follows the PRs sessions open. nil when pr_watch is disabled.
 	prWatch *prWatcher
+	// slackWatch polls the Slack threads sessions wait on. nil when slack_watch is disabled.
+	slackWatch *slackWatcher
 	// reviews has other people's PRs reviewed. nil when review_watch is disabled.
 	reviews *reviewWatcher
 	// outboxWarned holds the queued messages already reported as having no session.
@@ -209,6 +211,7 @@ func newHome(ctx context.Context, program string, autoYes bool, forceLinear bool
 		appState:     appState,
 		dispatcher:   dispatcher,
 		prWatch:      newPRWatcher(appConfig),
+		slackWatch:   newSlackWatcher(appConfig),
 		reviews:      reviews,
 		notifier:     newNotifier(appConfig),
 		focusRequest: focusRequestPath(),
@@ -338,6 +341,7 @@ func (m *home) Init() tea.Cmd {
 		m.runPollCmd(),
 		m.runPRPollCmd(),
 		m.runReviewPollCmd(),
+		m.runSlackPollCmd(),
 		// A notification click finds the cs window by this title.
 		tea.SetWindowTitle(notify.WindowTitle),
 		m.setupClickCmd(),
@@ -484,6 +488,10 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.runPRPollCmd()
 	case prPollDoneMsg:
 		return m, m.handlePRPollDone(msg)
+	case slackPollTickMsg:
+		return m, m.runSlackPollCmd()
+	case slackPollDoneMsg:
+		return m, m.handleSlackPollDone(msg)
 	case reviewPollTickMsg:
 		return m, m.runReviewPollCmd()
 	case reviewPollDoneMsg:

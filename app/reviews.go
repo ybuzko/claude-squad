@@ -475,7 +475,7 @@ func (m *home) claimReviewSessions(view []linear.Issue) bool {
 		inst.ForReview = false
 		inst.LinearSeenAt = time.Now() // the prompt has it read the comments
 		changed = true
-		if _, err := QueueMessage(inst.Title, m.resumePrompt(inst.IssueID)); err != nil {
+		if _, err := QueueMessage(inst.Title, m.resumePrompt(inst.IssueID), "cs review watch", false); err != nil {
 			log.ErrorLog.Printf("%s: queueing the resume prompt: %v", inst.Title, err)
 		}
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"claude-squad/app"
 	cmd2 "claude-squad/cmd"
 	"claude-squad/config"
@@ -13,6 +14,7 @@ import (
 	"claude-squad/status"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -101,15 +103,60 @@ var (
 		Use:   "hook",
 		Short: "Claude Code hook: record the status of the cs session in $CS_STATUS_KEY (reads the hook payload from stdin)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return status.HandleHook(os.Stdin, status.KeyFromEnv(os.Getenv), time.Now())
+			// A hook must never fail the tool call it reports on: errors go to the log.
+			raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
+			if err != nil {
+				return nil
+			}
+			key, now := status.KeyFromEnv(os.Getenv), time.Now()
+			if err := status.HandleHook(bytes.NewReader(raw), key, now); err != nil {
+				log.Initialize(false)
+				log.ErrorLog.Printf("cs hook (%s): %v", key, err)
+			}
+			registerWatchFromHook(raw, key, now)
+			return nil
 		},
 	}
 
 	sendCmd = &cobra.Command{
 		Use:   "send <session title or ticket id> [message]",
-		Short: "Queue a prompt for a session; the running cs resumes it if paused and types the prompt in (message from stdin when omitted)",
+		Short: "Queue a prompt for a session; the running cs resumes it if paused and types the prompt in (message from stdin when omitted). A message already queued is never replaced without --force",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if sendShow || sendCancel {
+				if len(args) != 1 {
+					return fmt.Errorf("--show and --cancel take only the session name")
+				}
+				var q *app.QueuedMessage
+				var err error
+				if sendCancel {
+					q, err = app.CancelQueued(args[0])
+				} else {
+					q, err = app.QueuedFor(args[0])
+				}
+				if err != nil {
+					return err
+				}
+				if q == nil {
+					fmt.Println("no message queued for", args[0])
+					return nil
+				}
+				if sendCancel {
+					log.Initialize(false)
+					by := status.KeyFromEnv(os.Getenv)
+					if by == "" {
+						by = "terminal"
+					}
+					log.InfoLog.Printf("cs send: %s cancelled the message %s queued for %s", by, q.From, args[0])
+					fmt.Printf("cancelled the message from %s, queued %s:\n\n%s\n", q.From, q.QueuedAt.Format(time.RFC3339), q.Text)
+					return nil
+				}
+				fmt.Printf("queued by %s at %s (%s):\n\n%s\n", q.From, q.QueuedAt.Format(time.RFC3339), q.Path, q.Text)
+				return nil
+			}
+			if len(args) == 1 && !sendHasStdin() {
+				return fmt.Errorf("no message: pass it after the session name or on stdin")
+			}
 			msg := strings.Join(args[1:], " ")
 			if len(args) == 1 {
 				in, err := io.ReadAll(os.Stdin)
@@ -119,12 +166,20 @@ var (
 				msg = string(in)
 			}
 			log.Initialize(false)
-			path, err := app.QueueMessage(args[0], msg)
+			from := status.KeyFromEnv(os.Getenv)
+			if from == "" {
+				from = "terminal"
+			}
+			path, err := app.QueueMessage(args[0], msg, from, sendForce)
 			if err != nil {
+				var queued *app.QueuedError
+				if errors.As(err, &queued) {
+					log.InfoLog.Printf("cs send: refused a message for %s from %s: one from %s is already queued", args[0], from, queued.Existing.From)
+				}
 				return err
 			}
 			// The message itself goes into the session's transcript once delivered.
-			log.InfoLog.Printf("cs send: queued %s (%d chars)", filepath.Base(path), len(msg))
+			log.InfoLog.Printf("cs send: queued %s (%d chars) from %s%s", filepath.Base(path), len(msg), from, map[bool]string{true: ", replacing any waiting message (--force)"}[sendForce])
 			fmt.Println("queued:", path)
 			return nil
 		},
@@ -284,14 +339,31 @@ func init() {
 	rootCmd.AddCommand(hookCmd)
 	rootCmd.AddCommand(sendCmd)
 	rootCmd.AddCommand(resumeCmd)
+
+	sendCmd.Flags().BoolVar(&sendForce, "force", false, "Replace a message already queued for the session")
+	sendCmd.Flags().BoolVar(&sendShow, "show", false, "Show the message queued for the session")
+	sendCmd.Flags().BoolVar(&sendCancel, "cancel", false, "Drop the message queued for the session")
+	addWatchCommands(rootCmd)
+}
+
+var sendForce, sendShow, sendCancel bool
+
+// sendHasStdin reports whether a message can come from stdin (not a terminal).
+func sendHasStdin() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice == 0
 }
 
 func main() {
 	// Extract the binary name from how this was invoked
 	binName = filepath.Base(os.Args[0])
 	rootCmd.Use = binName
+	// Errors are printed once, below, without the usage text.
+	rootCmd.SilenceUsage = true
+	rootCmd.SilenceErrors = true
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Println(err)
+		os.Exit(1)
 	}
 }

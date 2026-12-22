@@ -3,9 +3,11 @@ package app
 import (
 	"claude-squad/session"
 	"claude-squad/status"
+	"claude-squad/watch"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,17 +15,84 @@ import (
 
 func TestQueueMessageRejectsBadNamesAndEmptyText(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	_, err := QueueMessage("../x", "hi")
+	_, err := QueueMessage("../x", "hi", "terminal", false)
 	assert.Error(t, err)
-	_, err = QueueMessage("TSA-1", " \n ")
+	_, err = QueueMessage("TSA-1", " \n ", "terminal", false)
 	assert.Error(t, err)
-	path, err := QueueMessage("TSA-1", "first")
+}
+
+func TestQueueMessageNeverReplacesAWaitingMessageUnlessForced(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path, err := QueueMessage("TSA-1", "first\nline", "supervisor", false)
 	require.NoError(t, err)
-	_, err = QueueMessage("TSA-1", "second\nline")
+
+	_, err = QueueMessage("TSA-1", "second", "terminal", false)
+	var queued *QueuedError
+	require.ErrorAs(t, err, &queued, "a waiting message is not replaced")
+	assert.Equal(t, "supervisor", queued.Existing.From)
+	assert.Equal(t, "first\nline", queued.Existing.Text)
+	assert.False(t, queued.Existing.QueuedAt.IsZero())
+	assert.Contains(t, err.Error(), "first\nline", "the sender sees what is waiting")
+	assert.Contains(t, err.Error(), "--force")
+
+	q, err := QueuedFor("TSA-1")
 	require.NoError(t, err)
-	raw, err := os.ReadFile(path)
+	assert.Equal(t, "first\nline", q.Text, "unchanged")
+
+	_, err = QueueMessage("TSA-1", "merged", "terminal", true)
 	require.NoError(t, err)
-	assert.Equal(t, "second line", flattenPrompt(string(raw)), "a newer message replaces the waiting one")
+	forced, err := readOutboxFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "merged", forced.Text)
+	assert.Equal(t, "terminal", forced.From)
+
+	c, err := CancelQueued("TSA-1")
+	require.NoError(t, err)
+	assert.Equal(t, "merged", c.Text)
+	assert.NoFileExists(t, path)
+	cancelled, _ := filepath.Glob(filepath.Join(filepath.Dir(path), outboxSentName, "TSA-1-*-cancelled.md"))
+	assert.Len(t, cancelled, 1)
+	q, err = QueuedFor("TSA-1")
+	require.NoError(t, err)
+	assert.Nil(t, q)
+
+	// Files from before the header existed read as all text.
+	require.NoError(t, os.WriteFile(path, []byte("old style"), 0o644))
+	q, err = QueuedFor("TSA-1")
+	require.NoError(t, err)
+	assert.Equal(t, "old style", q.Text)
+	assert.Equal(t, "", q.From)
+}
+
+func TestWatchWakeWaitsBehindTheSessionsOwnMessageAndIsDroppedWhenStale(t *testing.T) {
+	h := newPollHome(t)
+	h.dispatcher.cfg.Linear.MaxConcurrent = 5
+	inst := ticket("TSA-1", session.Ready, true)
+	h.list.AddInstance(inst)
+	require.NoError(t, status.Write("TSA-1", status.Status{State: status.StateBlocked, Notification: "idle_prompt"}))
+
+	w, _, err := watch.Add(watch.Watch{SessionKey: "TSA-1", Title: "TSA-1", Channel: "C1", ThreadTS: "1.1", Phase: watch.PhaseReplies, AfterTS: "1.1"}, time.Now())
+	require.NoError(t, err)
+	written, err := QueueWatchWake("TSA-1", w.ID, "new replies")
+	require.NoError(t, err)
+	assert.True(t, written)
+	written, err = QueueWatchWake("TSA-1", w.ID, "new replies")
+	require.NoError(t, err)
+	assert.False(t, written, "the same wake-up is already waiting")
+	own, err := QueueMessage("TSA-1", "from you", "terminal", false)
+	require.NoError(t, err, "a wake-up does not block the session's own messages")
+
+	cmds := h.deliverOutbox()
+	require.Len(t, cmds, 1, "one message per session per poll")
+	h.delivering[inst] = true
+	h.handleOutboxSent(outboxSentMsg{instance: inst, path: own})
+	assert.NoFileExists(t, own, "the session's own message went first")
+
+	_, err = watch.End(w.ID, "", watch.StateDone, "answered", time.Now())
+	require.NoError(t, err)
+	assert.Empty(t, h.deliverOutbox(), "a wake-up for a closed watch is not delivered")
+	wakes, _ := filepath.Glob(filepath.Join(filepath.Dir(own), "TSA-1~watch-*.md"))
+	assert.Empty(t, wakes)
 }
 
 func TestDeliverOutboxWaitsForIdleSessionsAndCapacity(t *testing.T) {
@@ -45,7 +114,7 @@ func TestDeliverOutboxWaitsForIdleSessionsAndCapacity(t *testing.T) {
 
 	var paths []string
 	for _, name := range []string{"tsa-1", "TSA-2", "TSA-3", "TSA-4", "TSA-99"} {
-		p, err := QueueMessage(name, "re-triage\nplease")
+		p, err := QueueMessage(name, "re-triage\nplease", "terminal", false)
 		require.NoError(t, err)
 		paths = append(paths, p)
 	}
