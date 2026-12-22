@@ -17,7 +17,7 @@ Where the fork hooks in. Keep this table current when rebasing.
 | Persistence | `session/storage.go` `InstanceData` → `~/.claude-squad/state.json` `instances[]` | mirrors the new fields, incl. `archived`, `archived_at`, `in_view`; archived instances live in the same array. Every save goes through `home.saveInstances()` (active list + archive): saving `m.list` alone would drop the archive |
 | Instance creation | `app/app.go` `KeyNew`: `session.NewInstance` → `list.AddInstance` (finalizer) → `SetStatus(Loading)` → finalizer → background `Start(true)` → `instanceStartedMsg` | `app/dispatch.go` reuses exactly this path; `instanceStartedMsg.autoSpawned` suppresses focus steal + help overlay |
 | Logging | `log/log.go`: one file, `$TMPDIR/claudesquad.log`, lost when the machine restarts | monthly files under `~/.claude-squad/logs/` (`cs-2026-12.log`), kept forever, opened per write so the TUI, the daemon and `cs send`/`resume`/`reset` share them; see "Action log" |
-| Tick loop | `app/app.go`: `previewTickMsg` (100 ms, redraw) and `tickUpdateMetadataCmd` → `metadataUpdateDoneMsg` (500 ms; `HasUpdated()` + git diff per instance in goroutines, then sets `Running`/`Ready` on the main thread) | status-file read rides the 500 ms tick; diff stats (`git add -N .` + `git diff`, ~0.1–0.15 s CPU each in the backend repo) are throttled per instance by `session/diff_schedule.go`: selected every 5 s, others only after activity (pane or hook status changed) at most every 5 s, else every 60 s — upstream ran them for every instance every 500 ms, ~0.6 core per idle session; the diff base is the merge base of HEAD and `origin/HEAD` (or the spawn base ref) when that is newer than the worktree's creation commit (`git.diffBase`), since agents rebase onto origin/main and diffing against the creation commit counted all of main's changes since; `metadataUpdateDoneMsg` prefers hook state over the pane-diff heuristic; a third chained cmd (`linearPollTickMsg`) polls Linear |
+| Tick loop | `app/app.go`: `previewTickMsg` (100 ms, redraw) and `tickUpdateMetadataCmd` → `metadataUpdateDoneMsg` (500 ms; `HasUpdated()` + git diff per instance in goroutines, then sets `Running`/`Ready` on the main thread) | status-file read rides the 500 ms tick; diff stats (`git add -N .` + `git diff`, ~0.1–0.15 s CPU each in the backend repo) are refreshed per instance by `session/diff_schedule.go` only after the hook status file changed (every tool call, prompt and stop rewrites it), at most every 5 s, plus once when a session is first seen or selected without full content; nothing refreshes on a timer, since only Claude changes a worktree (programs without hooks fall back to pane changes) — upstream ran them for every instance every 500 ms, and even a 60 s refresh across ~50 worktrees of ~74k tracked files kept ~5M dentries/inodes hot, which fragmented memory until WSL could not allocate its 512 KB vsock rings (2026-12-21); the diff base is the merge base of HEAD and `origin/HEAD` (or the spawn base ref) when that is newer than the worktree's creation commit (`git.diffBase`), since agents rebase onto origin/main and diffing against the creation commit counted all of main's changes since; `metadataUpdateDoneMsg` prefers hook state over the pane-diff heuristic; a third chained cmd (`linearPollTickMsg`) polls Linear |
 | Status heuristic | `session/tmux/tmux.go` `HasUpdated()` — sha256 of `capture-pane`; changed → `Running`, else `Ready` | unchanged; used only for instances without a status file |
 | tmux session | `tmux new-session -d -s claudesquad_<title> -c <worktree> <program>` | `-e CS_STATUS_KEY=<key>` on every session (see the status contract), plus `-e CS_ISSUE_ID=<id>` for ticket instances; Claude commands get `--remote-control=<name>` (`Instance.withRemoteControl`: "TSA-196 <ticket title>" for tickets, the title otherwise), on first start and on resume, so every session shows up in claude.ai and the Claude app |
 | Worktree + branch | `session/git/worktree.go`: branch = `BranchPrefix + title` (lowercased by `sanitizeBranchName`), path `~/.claude-squad/worktrees/<branch>_<hex>`, base = `HEAD` of repo | `NewGitWorktreeForBranch(...)` takes an explicit branch + base ref (`origin/main`, fetched first) |
@@ -110,6 +110,18 @@ cs                                     # or `cs --linear` to force it on
 Merge the `hooks` object from `hooks/claude-settings.snippet.json` into
 `~/.claude/settings.json`. Since `cs hook` exits immediately when `CS_ISSUE_ID` is
 unset, the hooks are inert in every Claude Code session the dispatcher did not start.
+
+### Shared MCP servers
+
+A stdio MCP server in Claude Code's user config runs once per session, so ~50 cs
+sessions meant ~50 copies of the Google Docs server (~4 GB of RAM and swap).
+`shared-mcp/install-google-docs.sh` runs one copy as a user systemd service
+(`google-docs-mcp`, FastMCP's HTTP launcher on `127.0.0.1:8765`, template
+`shared-mcp/google-docs-mcp.service.in`), checks it lists its tools, and repoints the
+user-scope `google-docs` server at `http://127.0.0.1:8765/mcp` with `claude mcp`
+(not by editing `~/.claude.json`, which running sessions rewrite). Sessions already
+running keep their own copy until they restart. The port has no auth; WSL also
+forwards it to Windows' localhost. Undo steps are in the script header.
 
 Verified live against the TSA "Mine" view: auto-spawn with the concurrency cap,
 hook-driven idle/blocked, pause → `claude --resume` after the tmux server lost the

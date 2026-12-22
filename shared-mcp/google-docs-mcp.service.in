@@ -1,0 +1,14 @@
+# One Google Docs MCP server shared by every Claude Code session over HTTP.
+# Installed by shared-mcp/install-google-docs.sh, which fills in the @...@ paths.
+[Unit]
+Description=Shared Google Docs MCP server for Claude Code (http://127.0.0.1:@PORT@/mcp)
+After=network.target
+
+[Service]
+ExecStart=@VENV@/bin/fastmcp run @SERVER@:mcp --transport http --host 127.0.0.1 --port @PORT@
+Environment=FASTMCP_SHOW_CLI_BANNER=false
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
