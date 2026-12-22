@@ -3,12 +3,12 @@ import { memo } from 'preact/compat'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { apply, emptyView } from './store.js'
+import { apply, emptyView, liveKey } from './store.js'
 
 DOMPurify.addHook('afterSanitizeAttributes', (n) => {
   if (n.tagName === 'A') { n.setAttribute('target', '_blank'); n.setAttribute('rel', 'noopener noreferrer') }
 })
-const markdown = (s) => ({ __html: DOMPurify.sanitize(marked.parse(s, { gfm: true }), { FORBID_TAGS: ['style', 'form', 'input', 'button'] }) })
+const toHTML = (tokens) => DOMPurify.sanitize(marked.parser(tokens), { FORBID_TAGS: ['style', 'form', 'input', 'button'] })
 
 let showError = () => {}
 async function post(action, body = {}) {
@@ -51,7 +51,33 @@ function connect() {
 
 // ---- rows
 
-const Markdown = memo(({ text }) => <div class="md" dangerouslySetInnerHTML={markdown(text)} />)
+// Replacing a node drops any selection in it. So a message is drawn one block at a time,
+// where finished blocks never change, and a growing block waits while it is being selected.
+const pointer = { down: false }
+const beingSelected = (el) => {
+  const sel = getSelection()
+  return pointer.down || !sel.isCollapsed && sel.getRangeAt(0).intersectsNode(el)
+}
+const Block = memo(({ raw, token, links }) => {
+  const el = useRef()
+  const shown = useRef()
+  const [, retry] = useState(0)
+  const held = !!shown.current && shown.current.raw !== raw && beingSelected(el.current)
+  if (!held && shown.current?.raw !== raw) shown.current = { raw, html: { __html: toHTML(Object.assign([token], { links })) } }
+  useEffect(() => {
+    if (!held) return
+    const check = () => setTimeout(() => { if (el.current && !beingSelected(el.current)) retry((n) => n + 1) })
+    document.addEventListener('selectionchange', check)
+    addEventListener('pointerup', check)
+    return () => { document.removeEventListener('selectionchange', check); removeEventListener('pointerup', check) }
+  }, [held])
+  return <div ref={el} dangerouslySetInnerHTML={shown.current.html} />
+}, (a, b) => a.raw === b.raw)
+
+const Markdown = memo(({ text }) => {
+  const tokens = marked.lexer(text, { gfm: true })
+  return <div class="md">{tokens.filter((t) => t.type !== 'space').map((t, i) => <Block key={i} raw={t.raw} token={t} links={tokens.links} />)}</div>
+})
 
 const lines = (s, sign) => String(s ?? '').split('\n').map((l, i) => <div key={i} class={sign === '+' ? 'ins' : 'del'}><span class="sign">{sign}</span>{l || ' '}</div>)
 
@@ -77,7 +103,7 @@ function Tool({ item }) {
 
 function Shell({ item }) {
   const box = useRef()
-  useLayoutEffect(() => { if (!item.done && box.current) box.current.scrollTop = box.current.scrollHeight }, [item.output])
+  useLayoutEffect(() => { if (!item.done && box.current && !beingSelected(box.current)) box.current.scrollTop = box.current.scrollHeight }, [item.output])
   const status = !item.done ? 'running' : item.code === 0 ? 'ok' : 'failed'
   const end = item.signal ? `stopped (${item.signal})` : item.code == null ? '' : `exit ${item.code}`
   return <div class={`shell ${status}`}>
@@ -85,7 +111,7 @@ function Shell({ item }) {
       <span class="dim">{!item.shared && 'private · '}{item.done ? `${end}${item.ms === undefined ? '' : ` · ${(item.ms / 1000).toFixed(1)}s`}` : 'running'}</span>
       {!item.done && <button onClick={() => post('stop_shell', { id: item.key })}>Stop</button>}
     </header>
-    {item.output && <pre class="out" ref={box}>{item.output}</pre>}
+    {item.output.length > 0 && <pre class="out" ref={box}>{item.output}</pre>}
   </div>
 }
 
@@ -221,16 +247,38 @@ function App() {
       e.preventDefault()
       post('decide', { id: item.key, decision: e.code === 'KeyY' ? 'allow' : 'deny' })
     }
+    const release = () => { pointer.down = false }
     addEventListener('keydown', onKey)
-    return () => removeEventListener('keydown', onKey)
+    addEventListener('pointerup', release)
+    addEventListener('pointercancel', release)
+    return () => {
+      removeEventListener('keydown', onKey)
+      removeEventListener('pointerup', release)
+      removeEventListener('pointercancel', release)
+    }
   }, [])
   const waiting = view.items.filter((i) => i.kind === 'ask' && !i.outcome).length
   useEffect(() => { document.title = `${waiting ? `(${waiting}) ` : ''}${(state.cwd ?? '').split('/').pop() || 'Claude Squad'}` }, [waiting, state.cwd])
   // Follow new output only from the bottom, and never while text is selected.
-  useLayoutEffect(() => {
+  // Rows get their real height only once drawn, so this also runs when the log resizes.
+  const toBottom = () => {
     const s = scroller.current
-    if (follow.current && getSelection().isCollapsed) s.scrollTop = s.scrollHeight
-  })
+    if (follow.current && !pointer.down && getSelection().isCollapsed) s.scrollTop = s.scrollHeight
+  }
+  useLayoutEffect(toBottom)
+  useEffect(() => {
+    const o = new ResizeObserver(toBottom)
+    o.observe(scroller.current)
+    o.observe(scroller.current.firstElementChild)
+    return () => o.disconnect()
+  }, [])
+  const lastTop = useRef(0)
+  const onScroll = () => {
+    const s = scroller.current
+    if (s.scrollHeight - s.scrollTop - s.clientHeight < 40) follow.current = true
+    else if (s.scrollTop < lastTop.current) follow.current = false // scrolled up, not just grown
+    lastTop.current = s.scrollTop
+  }
   const open = online && state.status === 'open'
   const command = `cd '${(state.cwd ?? '').replaceAll("'", `'\\''`)}' && claude --resume ${state.sessionId}`
   return <>
@@ -244,10 +292,9 @@ function App() {
       </select>
       <button disabled={!open || state.busy || !state.sessionId} onClick={() => post('release')}>Open in terminal</button>
     </header>
-    <main ref={scroller} onScroll={(e) => { const s = e.currentTarget; follow.current = s.scrollHeight - s.scrollTop - s.clientHeight < 40 }}>
+    <main ref={scroller} onScroll={onScroll} onPointerDown={(e) => { pointer.down = e.button === 0 }}>
       <div class="log">
-        {view.items.map((item) => <Row key={item.key} item={item} />)}
-        {partial && <div class="item is-text"><Markdown text={partial} /></div>}
+        {(partial ? [...view.items, { key: liveKey(view), kind: 'text', text: partial }] : view.items).map((item) => <Row key={item.key} item={item} />)}
         {state.busy && !partial && !waiting && <div class="thinking" aria-label="Claude is working"><i /><i /><i /></div>}
       </div>
     </main>

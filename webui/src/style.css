@@ -38,7 +38,7 @@ main { flex: 1; overflow-y: auto; overflow-anchor: none }
 .item.is-info { color: var(--dim); font-size: 14px }
 .item.is-error { color: var(--bad); white-space: pre-wrap }
 .item.is-tool { margin-bottom: 6px }
-.md > :first-child { margin-top: 0 } .md > :last-child { margin-bottom: 0 }
+.md > :first-child > :first-child { margin-top: 0 } .md > :last-child > :last-child { margin-bottom: 0 }
 .md { overflow-wrap: anywhere }
 .md a { color: var(--accent) }
 .md table { border-collapse: collapse; display: block; overflow-x: auto } .md td, .md th { border: 1px solid var(--line); padding: 4px 9px; text-align: left }
