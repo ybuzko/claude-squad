@@ -160,7 +160,7 @@ func (m *home) handlePRPollDone(msg prPollDoneMsg) tea.Cmd {
 		news, changed := m.prNewsFor(inst, msg.states)
 		persist = persist || changed
 		if len(news) == 0 || m.delivering[inst] || inst.Restoring || inst.Pausing ||
-			inst.Status == session.Loading || inst.Attached() {
+			inst.Status == session.Loading || inst.Attached() || inst.InWeb {
 			continue
 		}
 		texts := make([]string, len(news))

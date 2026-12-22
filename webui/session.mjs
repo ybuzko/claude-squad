@@ -52,9 +52,11 @@ export class Session {
   notes = []
   seen = new Set()
 
-  constructor({ cwd, claudePath, model, mode = 'default', resume, engine = sdkEngine, elsewhere = openElsewhere }) {
-    Object.assign(this, { claudePath, model, engine, elsewhere })
-    Object.assign(this.state, { cwd, mode, sessionId: resume ?? null })
+  // spec is what it takes to open the session again after a server restart.
+  constructor({ claudePath, engine = sdkEngine, elsewhere = openElsewhere, ...spec }) {
+    Object.assign(this, { claudePath, engine, elsewhere, spec })
+    const { name, title, cwd, mode = 'default', resume = null, fromCS = false } = spec
+    Object.assign(this.state, { name, title, cwd, mode, sessionId: resume, fromCS })
   }
 
   emit(type, data = {}) {
@@ -68,16 +70,22 @@ export class Session {
     this.live('state', { state: this.state })
   }
 
-  async open() {
+  open() {
+    if (this.state.status === 'open') return Promise.resolve()
+    this.opening = this.start()
+    return this.opening
+  }
+
+  async start() {
     this.patch({ status: 'starting' })
     try {
       if (this.state.sessionId) {
         const pid = await this.elsewhere(this.state.sessionId)
-        if (pid) throw new UserError(`This conversation is still open in another Claude (pid ${pid}). Exit it first.`)
+        if (pid) throw new UserError(`This conversation is still open in another Claude (pid ${pid}). Close that one first.`)
         await this.loadHistory()
       }
       this.handle = await this.engine.start({
-        cwd: this.state.cwd, claudePath: this.claudePath, model: this.model,
+        cwd: this.state.cwd, claudePath: this.claudePath, model: this.spec.model, append: this.spec.append, env: this.spec.env,
         mode: this.state.mode, resume: this.state.sessionId ?? undefined,
         onMessage: (m) => this.onMessage(m),
         onPermission: (tool, input, opts) => this.onPermission(tool, input, opts),
@@ -190,6 +198,7 @@ export class Session {
     const id = randomUUID()
     this.emit('shell', { id, command, shared })
     this.shells.set(id, runShell(command, {
+      env: { ...process.env, ...this.spec.env },
       cwd: this.state.cwd,
       onOutput: (text) => this.emit('shell_out', { id, text }),
       onEnd: (r) => {
@@ -266,12 +275,15 @@ export class Session {
     this.patch({ mode })
   }
 
-  // Ends the web side so the conversation can be opened in a terminal.
-  async release() {
+  // Ends the web side so the conversation can continue in a terminal. force does so
+  // even while something is running.
+  async release({ force = false } = {}) {
     this.requireOpen()
     if (!this.state.sessionId) throw new UserError('Send a message first: there is no conversation yet.')
-    if (this.state.busy) throw new UserError('Claude is working. Stop it or wait first.')
-    if (this.notes.length) {
+    if (!force && this.state.busy) throw new UserError('Claude is working. Stop it or wait first.')
+    if (!force && this.shells.size) throw new UserError('A shell command is still running. Stop it or wait first.')
+    for (const s of this.shells.values()) s.killNow()
+    if (this.notes.length && !this.state.busy) {
       const saved = new Promise((r) => { (this.onIdle ??= []).push(r) })
       this.handle.note(this.notes.splice(0).join('\n'))
       await Promise.race([saved, new Promise((r) => setTimeout(r, 5000))])

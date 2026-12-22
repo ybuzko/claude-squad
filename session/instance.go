@@ -115,6 +115,10 @@ type Instance struct {
 	// Restoring is true while an archived instance is being brought back (worktree,
 	// setup command, tmux). Not persisted.
 	Restoring bool
+	// InWeb is true while the session is open in the web UI; see web.go. WebState is
+	// what it is doing there (not persisted).
+	InWeb    bool
+	WebState string
 	// Pausing is true while Stop runs in the background for `p`. Not persisted.
 	Pausing bool
 	// diffSched throttles diff-stat refreshes; see diff_schedule.go.
@@ -171,6 +175,7 @@ func (i *Instance) ToInstanceData() InstanceData {
 		Reopened:        i.Reopened,
 		ForReview:       i.ForReview,
 		ReviewPR:        i.ReviewPR,
+		InWeb:           i.InWeb,
 		LinearSeenAt:    i.LinearSeenAt,
 		PRs:             i.PRs,
 		PRWatchSince:    i.PRWatchSince,
@@ -254,6 +259,7 @@ func FromInstanceData(data InstanceData) (*Instance, error) {
 			return nil, err
 		}
 	}
+	instance.InWeb = data.InWeb && instance.Paused()
 
 	return instance, nil
 }
@@ -338,11 +344,7 @@ func (i *Instance) StatusKey() string {
 // so Claude Code hooks can report the session's status, and CS_ISSUE_ID for tickets.
 func (i *Instance) newTmuxSession() *tmux.TmuxSession {
 	s := tmux.NewTmuxSession(i.Title, i.launchCommand(i.Program))
-	env := map[string]string{status.KeyEnv: i.StatusKey()}
-	if i.IsTicket() {
-		env[status.IssueIDEnv] = i.IssueID
-	}
-	s.SetEnv(env)
+	s.SetEnv(i.Env())
 	return s
 }
 

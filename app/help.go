@@ -53,6 +53,7 @@ func (h helpTypeGeneral) toContent() string {
 		headerStyle.Render("Handoff:"),
 		keyStyle.Render("p")+descStyle.Render("         - Pause: commit work to the branch, remove the worktree, stop Claude"),
 		keyStyle.Render("r")+descStyle.Render("         - Resume a paused session (new ticket comments resume it too)"),
+		keyStyle.Render("w")+descStyle.Render("         - Move to the web UI and open the browser; again to bring it back"),
 		keyStyle.Render("P")+descStyle.Render("         - Commit and push branch to github"),
 		"",
 		headerStyle.Render("Other:"),

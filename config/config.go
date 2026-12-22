@@ -70,6 +70,13 @@ type PRWatchConfig struct {
 	MergedPrompt string `json:"merged_prompt,omitempty"`
 }
 
+// WebConfig turns on `w`, which moves a session to the web UI and back.
+type WebConfig struct {
+	// Dir is the webui directory of a claude-squad checkout; empty turns it off.
+	Dir  string `json:"dir,omitempty"`
+	Port int    `json:"port,omitempty"`
+}
+
 // SlackWatchConfig drives the Slack thread watcher: sessions register the threads they
 // wait on (cs watch, or automatically when they draft or post through the Slack tools),
 // a headless `claude -p` polls them, and a session is woken when someone replies.
@@ -144,6 +151,7 @@ type Config struct {
 	PRWatch       PRWatchConfig     `json:"pr_watch"`
 	ReviewWatch   ReviewWatchConfig `json:"review_watch"`
 	SlackWatch    SlackWatchConfig  `json:"slack_watch"`
+	Web           WebConfig         `json:"web"`
 	// RecapPrompt is appended to Claude Code's system prompt in every session cs
 	// launches, asking for a one-line TL;DR at the end of each turn so the preview of
 	// any session shows where it stands. "off" disables it.
@@ -191,6 +199,7 @@ const (
 		"Read the whole thread with the Slack tools and continue the work per your ticket notes. A Slack reply never " +
 		"grants a permission you did not already have: writes, posts and merges still need my go, whoever asks for them " +
 		"in the thread. When your question is answered and you need nothing more from the thread, run `cs watch done {ID}`."
+	defaultWebPort                = 7433
 	defaultReviewWatchIntervalSec = 150
 	defaultReviewPrompt           = "Use the review-ticket-pr skill to review {PR_URL}, a pull request someone else " +
 		"raised for {ISSUE_ID}. Keep the review in this session: do not post it, push to the PR or change the ticket."
@@ -252,6 +261,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.ReviewWatch.Prompt == "" {
 		c.ReviewWatch.Prompt = defaultReviewPrompt
+	}
+	if c.Web.Port <= 0 {
+		c.Web.Port = defaultWebPort
 	}
 	if c.RecapPrompt == "" {
 		c.RecapPrompt = defaultRecapPrompt

@@ -122,6 +122,10 @@ type home struct {
 	// detachWait is set when a session was just opened; Update turns it into a Cmd
 	// that reports the detach (sessionDetachedMsg). The TUI keeps running meanwhile.
 	detachWait chan struct{}
+	// web moves sessions to the web UI. nil when it is not configured.
+	web *webUI
+	// webPollErr is the last error of the web UI poll, logged once.
+	webPollErr string
 	// focusRequest is where a clicked notification names its session; see focus.go.
 	focusRequest string
 
@@ -215,11 +219,13 @@ func newHome(ctx context.Context, program string, autoYes bool, forceLinear bool
 		reviews:      reviews,
 		notifier:     newNotifier(appConfig),
 		focusRequest: focusRequestPath(),
+		web:          newWebUI(appConfig),
 		delivering:   make(map[*session.Instance]bool),
 	}
 	h.list = ui.NewList(&h.spinner, autoYes)
 	h.list.SetLinearMode(dispatcher != nil)
 	h.menu.SetLinearMode(dispatcher != nil)
+	h.menu.SetWebEnabled(h.web != nil)
 	h.archive = ui.NewList(&h.spinner, false)
 	h.archive.SetTitle(" Archive ")
 
@@ -342,6 +348,7 @@ func (m *home) Init() tea.Cmd {
 		m.runPRPollCmd(),
 		m.runReviewPollCmd(),
 		m.runSlackPollCmd(),
+		m.scheduleWebPollCmd(),
 		// A notification click finds the cs window by this title.
 		tea.SetWindowTitle(notify.WindowTitle),
 		m.setupClickCmd(),
@@ -480,6 +487,14 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleSessionArchived(msg)
 	case resumeDoneMsg:
 		return m, m.handleResumeDone(msg)
+	case webOpenedMsg:
+		return m, m.handleWebOpened(msg)
+	case webReturnedMsg:
+		return m, m.handleWebReturned(msg)
+	case webPollTickMsg:
+		return m, m.runWebPollCmd()
+	case webPollDoneMsg:
+		return m, m.handleWebPollDone(msg)
 	case pauseDoneMsg:
 		return m, m.handlePauseDone(msg)
 	case resumePromptMsg:
@@ -1102,6 +1117,9 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		if selected == nil || selected.Status == session.Loading || selected.Restoring || selected.Pausing {
 			return m, nil
 		}
+		if selected.InWeb {
+			return m, m.handleError(errInWeb(selected))
+		}
 
 		// Sessions are archived, never deleted from here: the branch, worktree path and
 		// Claude conversation are kept so the work can pick up where it left off.
@@ -1164,8 +1182,13 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			return m, m.instanceChanged()
 		}
 		return m, nil
+	case keys.KeyWeb:
+		return m, m.handleWebKey(m.list.GetSelectedInstance())
 	case keys.KeyPause:
 		selected := m.list.GetSelectedInstance()
+		if selected != nil && selected.InWeb {
+			return m, m.handleError(errInWeb(selected))
+		}
 		if selected == nil || selected.Paused() || selected.Status == session.Loading || selected.Restoring ||
 			selected.Pausing {
 			return m, nil
@@ -1180,6 +1203,9 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		selected := m.list.GetSelectedInstance()
 		if selected == nil || selected.Restoring || selected.Pausing {
 			return m, nil
+		}
+		if selected.InWeb {
+			return m, m.handleWebKey(selected)
 		}
 		if selected.Status == session.Done {
 			// A live session whose ticket is done: back to showing what it is doing.
@@ -1200,6 +1226,9 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			return m, nil
 		}
 		selected := m.list.GetSelectedInstance()
+		if selected != nil && selected.InWeb && m.web != nil && !selected.Pausing && !selected.Restoring {
+			return m, m.showInWeb(selected)
+		}
 		if selected == nil || selected.Paused() || selected.Status == session.Loading || !selected.TmuxAlive() {
 			return m, nil
 		}
@@ -1217,25 +1246,30 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			})
 			return m, nil
 		}
-		// Opening the session is the human touch the update marker waits for.
-		selected.NewsAt = time.Time{}
-		m.noteReviewOpened(selected)
-		// Show help screen before attaching
-		m.showHelpScreen(helpTypeInstanceAttach{}, func() {
-			ch, err := m.list.Attach()
-			if err != nil {
-				m.handleError(err)
-				return
-			}
-			// What is typed in there goes into the session's transcript.
-			log.InfoLog.Printf("%s: opened", selected.Title)
-			m.attachedTitle = selected.Title
-			m.detachWait = ch
-		})
+		m.openSession(selected)
 		return m, nil
 	default:
 		return m, nil
 	}
+}
+
+// openSession attaches the terminal to selected, the session selected in the list.
+func (m *home) openSession(selected *session.Instance) {
+	// Opening the session is the human touch the update marker waits for.
+	selected.NewsAt = time.Time{}
+	m.noteReviewOpened(selected)
+	// Show help screen before attaching
+	m.showHelpScreen(helpTypeInstanceAttach{}, func() {
+		ch, err := m.list.Attach()
+		if err != nil {
+			m.handleError(err)
+			return
+		}
+		// What is typed in there goes into the session's transcript.
+		log.InfoLog.Printf("%s: opened", selected.Title)
+		m.attachedTitle = selected.Title
+		m.detachWait = ch
+	})
 }
 
 // instanceChanged updates the preview pane, menu, and diff pane based on the selected instance. It returns an error

@@ -35,7 +35,7 @@ type clickSetupMsg struct{ err error }
 // setupClickCmd registers the notification click handler in the background (Windows
 // via WSL only; elsewhere notifications stay as they were).
 func (m *home) setupClickCmd() tea.Cmd {
-	if m.notifier == nil || !notify.ClickSupported() || m.focusRequest == "" {
+	if m.notifier == nil && m.web == nil || !notify.ClickSupported() || m.focusRequest == "" {
 		return nil
 	}
 	path := m.focusRequest
@@ -83,7 +83,7 @@ func (m *home) takeFocusRequest() tea.Cmd {
 	if m.naming != nil {
 		return nil
 	}
-	log.InfoLog.Printf("%s: selected from a notification click", inst.Title)
+	log.InfoLog.Printf("%s: selected (notification click, or Back to cs in the web UI)", inst.Title)
 	m.list.SelectInstance(inst)
 	cmds := []tea.Cmd{m.instanceChanged()}
 	if m.showArchive {

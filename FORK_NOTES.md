@@ -139,6 +139,7 @@ batch of spawns all hit the dialog, which the auto-dismiss answers.
 | `a` | Toggle the archive view (also outside Linear mode). There: `r` restores (no prompt), `D` deletes for good, `a`/`esc` goes back |
 | `p` | Pause (upstream: push): `Instance.Stop()` in the background, i.e. uncommitted work committed to the branch, worktree removed, tmux and Claude ended; the session stays in the list. Asks first only if Claude is mid-turn. Paused tickets are still watched: new comments by others resume them with the update prompt |
 | `P` | Commit and push the branch (upstream `p`) |
+| `w` | Move the session to the web UI and open the browser, or bring it back (needs `web.dir`, see Web UI) |
 | `r` | Resume a paused session (e.g. after `p` or after its tmux server died), in the background. On a live session shown as done (✓), reopen it: it goes back to showing what it is doing |
 | `c` | Removed (upstream checkout/pause) |
 | `n` / `N` | Unchanged — plain sessions for non-ticket work, created from `spawn.repo_path` |
@@ -370,6 +371,27 @@ ticket's session (`app/reviews.go`, `github/search.go`). Needs Linear mode, `rep
 - The PR watcher drops PRs someone else raised, so no session is told to fix and push CI
   on a colleague's branch.
 - `cs debug --reviews` lists what would be reviewed now, and where, without doing it.
+
+## Web UI (`web.dir`)
+
+`w` moves a session to the browser UI in `webui/` and back (`app/web.go`, `session/web.go`,
+`webclient/`). The conversation and the worktree, uncommitted work included, stay the same;
+only the process running Claude changes, and only one ever has the conversation open.
+
+- **Out:** starts the server if none runs (`node server.mjs`, detached, so it outlives cs;
+  log in `~/.claude-squad/logs/webui.log`), ends the tmux session, waits for Claude to
+  exit, has the server resume the conversation and opens the browser. Asks first mid-turn;
+  refuses with unsent text in the input box. If the web side fails to start, the session
+  resumes in tmux.
+- **While out** the session is `Paused` with `in_web` set. The row shows `web:` and what it
+  is doing there (polled every second), enter opens the browser, `p` and `D` refuse, and the
+  pollers do not resume, type into or archive it. Queued messages, ticket comments and PR
+  news wait until it is back. No desktop notifications for it yet.
+- **Back:** `w`, or "Back to cs" in the page. The page opens `cs-focus:<title>`, as a
+  clicked toast does, which brings the cs window forward; cs sees the session marked
+  returned, resumes it and attaches to it (unless you have another session open).
+- The server listens on 127.0.0.1 only and needs the token in `~/.claude-squad/webui-token`.
+  cs signs the browser in with a one-minute code, so the token is never in a URL.
 
 ## Desktop notifications (`notify`)
 

@@ -44,12 +44,16 @@ const (
 	KeyEnd
 	// KeySort cycles the session order: default, A-Z, Z-A.
 	KeySort
+	// KeyWeb moves a session to the web UI, or back.
+	KeyWeb
 
 	// Menu-only labels for keys whose meaning changes with context. They share a key
 	// with an entry above and are not in GlobalKeyStringsMap.
 	KeyRestore       // r in the archive
 	KeyDeleteForever // D in the archive
 	KeyArchiveBack   // a in the archive
+	KeyWebBack       // w on a session in the web UI
+	KeyWebOpen       // enter on a session in the web UI
 )
 
 // GlobalKeyStringsMap is a global, immutable map string to keybinding.
@@ -78,6 +82,7 @@ var GlobalKeyStringsMap = map[string]KeyName{
 	"home":       KeyHome,
 	"end":        KeyEnd,
 	"s":          KeySort,
+	"w":          KeyWeb,
 }
 
 // GlobalkeyBindings is a global, immutable map of KeyName tot keybinding.
@@ -163,6 +168,18 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	KeySort: key.NewBinding(
 		key.WithKeys("s"),
 		key.WithHelp("s", "sort"),
+	),
+	KeyWeb: key.NewBinding(
+		key.WithKeys("w"),
+		key.WithHelp("w", "web"),
+	),
+	KeyWebBack: key.NewBinding(
+		key.WithKeys("w"),
+		key.WithHelp("w", "back from web"),
+	),
+	KeyWebOpen: key.NewBinding(
+		key.WithKeys("enter", "o"),
+		key.WithHelp("↵/o", "open browser"),
 	),
 	KeyArchiveView: key.NewBinding(
 		key.WithKeys("a"),

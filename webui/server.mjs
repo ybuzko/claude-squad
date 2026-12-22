@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { realpathSync, statSync } from 'node:fs'
 import http from 'node:http'
 import { homedir } from 'node:os'
@@ -10,7 +10,6 @@ import { Session, UserError } from './session.mjs'
 
 const HERE = import.meta.dirname
 const FILES = {
-  '/': ['src/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['dist/app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['src/style.css', 'text/css; charset=utf-8'],
 }
@@ -21,11 +20,13 @@ const HEADERS = {
   'cross-origin-resource-policy': 'same-origin',
   'cache-control': 'no-store',
 }
+const LOGIN_MS = 60_000
 
 const same = (a, b) => {
   const [x, y] = [Buffer.from(a ?? ''), Buffer.from(b)]
   return x.length === y.length && timingSafeEqual(x, y)
 }
+const escapeHTML = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
 
 async function readJSON(req) {
   let body = ''
@@ -36,6 +37,83 @@ async function readJSON(req) {
   try { return JSON.parse(body || '{}') } catch { throw new UserError('Bad JSON.') }
 }
 
+// The sessions this server holds, by cs session title. They are written to file, so a
+// restarted server opens the same ones again.
+export class Sessions {
+  byName = new Map()
+  watchers = new Set()
+  saving = Promise.resolve()
+  constructor({ file, claudePath, engine, elsewhere }) { Object.assign(this, { file, claudePath, engine, elsewhere }) }
+
+  add(spec) {
+    const session = new Session({ ...spec, claudePath: this.claudePath, engine: this.engine, elsewhere: this.elsewhere })
+    let last
+    session.listeners.add((e) => {
+      if (e.type !== 'state') return
+      const now = JSON.stringify([e.state.sessionId, e.state.mode, e.state.status === 'returned'])
+      if (now !== last) this.save()
+      last = now
+    })
+    this.byName.set(spec.name, session)
+    for (const w of this.watchers) w(session)
+    return session
+  }
+
+  async load() {
+    const specs = JSON.parse(await readFile(this.file, 'utf8').catch(() => '[]'))
+    for (const spec of specs) {
+      const session = this.add(spec)
+      if (!spec.returned) session.open().catch((err) => session.emit('error', { text: err.message }))
+    }
+  }
+
+  save() {
+    if (!this.file) return
+    this.saving = this.saving.then(async () => {
+      const specs = [...this.byName.values()].map((s) => ({
+        ...s.spec, resume: s.state.sessionId, mode: s.state.mode, returned: s.state.status === 'returned',
+      }))
+      await writeFile(`${this.file}.tmp`, JSON.stringify(specs, null, 1), { mode: 0o600 })
+      await rename(`${this.file}.tmp`, this.file)
+    }).catch((err) => console.error('saving sessions:', err.message))
+    return this.saving
+  }
+
+  // cs hands a session over, or asks for one it handed over before.
+  async open({ name, title, cwd, session_id: resume, append_system_prompt: append, env }) {
+    if (!name || !cwd || !resume) throw new UserError('name, cwd and session_id are required.')
+    let session = this.byName.get(name)
+    if (session?.state.status === 'open') return
+    if (session?.state.status === 'starting') return session.opening
+    session = this.add({ name, title, cwd: realpathSync(cwd), resume, append, fromCS: true, mode: session?.state.mode,
+      env: Object.fromEntries(Object.entries(env ?? {}).filter(([k]) => k.startsWith('CS_'))) })
+    try { await session.open() } catch (err) {
+      this.byName.delete(name)
+      await this.save()
+      throw err
+    }
+    await this.save()
+  }
+
+  // cs takes a session back. Returns the conversation to resume: /clear changes it.
+  async release(name, force) {
+    const session = this.byName.get(name)
+    if (!session) return null
+    if (session.state.status === 'starting') await session.opening.catch(() => {})
+    if (session.state.status === 'open') await session.release({ force })
+    session.live('gone', {})
+    this.byName.delete(name)
+    await this.save()
+    return session.state.sessionId
+  }
+
+  list() {
+    return [...this.byName.values()].map(({ spec, state, asks }) => ({
+      name: spec.name, status: state.status, busy: state.busy, waiting: asks.size > 0, session_id: state.sessionId,
+    }))
+  }
+}
+
 const actions = {
   send: (s, b) => s.send(String(b.text ?? '')),
   shell: (s, b) => s.shell(String(b.command ?? ''), b.shared !== false),
@@ -43,10 +121,12 @@ const actions = {
   decide: (s, b) => s.decide(b.id, b),
   interrupt: (s) => s.interrupt(),
   mode: (s, b) => s.setMode(b.mode),
-  release: (s) => s.release(),
-  take_back: (s) => {
-    if (s.state.status !== 'released') throw new UserError('This session is already running here.')
-    return s.open()
+  start: (s) => s.open(),
+  // cs polls for sessions marked returned and resumes them in the terminal.
+  hand_back: async (s) => {
+    if (!s.spec.fromCS) throw new UserError('This session did not come from cs.')
+    if (s.state.status === 'open') await s.release()
+    s.patch({ status: 'returned' })
   },
 }
 
@@ -65,9 +145,23 @@ function once() {
 
 // This port can run shell commands, and any website can send requests to localhost.
 // Every request therefore needs the right Host (DNS rebinding) and the token, and every
-// write needs our own Origin (cross-site requests).
-export function createServer(session, token) {
+// write from a browser needs our own Origin (cross-site requests). cs sends the token as
+// a header, which a browser cannot do for another site.
+export function createServer(sessions, token) {
   const runOnce = once()
+  const logins = new Map()
+  const login = (name) => {
+    const code = randomBytes(24).toString('base64url')
+    logins.set(code, { name, until: Date.now() + LOGIN_MS })
+    setTimeout(() => logins.delete(code), LOGIN_MS).unref()
+    return `/login?code=${code}`
+  }
+  const control = {
+    'GET sessions': () => ({ sessions: sessions.list() }),
+    'POST open': async (b) => { await sessions.open(b); return { path: login(b.name) } },
+    'POST release': async (b) => ({ session_id: await sessions.release(b.name, !!b.force) }),
+  }
+
   const server = http.createServer(async (req, res) => {
     const reply = (code, body = '', headers = {}) => res.writeHead(code, { ...HEADERS, ...headers }).end(body)
     const json = (code, body) => reply(code, JSON.stringify(body), { 'content-type': 'application/json' })
@@ -78,23 +172,46 @@ export function createServer(session, token) {
       const url = new URL(req.url, `http://${req.headers.host}`)
       const cookieName = `cs_webui_${port}`
 
-      if (req.method === 'GET' && url.pathname === '/' && url.searchParams.has('token')) {
-        if (!same(url.searchParams.get('token'), token)) return reply(403, 'Wrong token')
-        return reply(303, '', { location: '/', 'set-cookie': `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/` })
+      if (url.pathname.startsWith('/ctl/')) {
+        if (!same(req.headers.authorization, `Bearer ${token}`)) return reply(403, 'Wrong token')
+        const run = control[`${req.method} ${url.pathname.slice(5)}`]
+        return run ? json(200, await run(req.method === 'POST' ? await readJSON(req) : {})) : reply(404)
+      }
+
+      // Logging in: a short-lived code from cs, or the link a standalone server prints.
+      // A code can be used twice, as the relay may drop the first reply.
+      const code = url.pathname === '/login' && logins.get(url.searchParams.get('code'))
+      if (req.method === 'GET' && (code || url.searchParams.has('token'))) {
+        if (!code && !same(url.searchParams.get('token'), token)) return reply(403, 'Wrong token')
+        return reply(303, '', {
+          location: code ? `/s/${encodeURIComponent(code.name)}` : '/',
+          'set-cookie': `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`,
+        })
       }
       const cookie = req.headers.cookie?.split(/;\s*/).find((c) => c.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1)
-      if (!same(cookie, token)) return reply(403, 'Open the link printed by the server.')
+      if (!same(cookie, token)) return reply(403, 'Not signed in. Open the session from cs with w.')
 
+      const [, area, name, action] = url.pathname.split('/').map(decodeURIComponent)
+      const session = sessions.byName.get(name)
       if (req.method === 'POST') {
         if (req.headers.origin !== `http://${req.headers.host}`) return reply(403, 'Wrong origin')
-        const name = url.pathname.replace('/api/', '')
-        if (!Object.hasOwn(actions, name)) return reply(404)
+        if (area !== 'api' || !Object.hasOwn(actions, action ?? '')) return reply(404)
+        if (!session) throw new UserError('This session is back in cs.')
         const body = await readJSON(req)
-        await runOnce(req.headers['x-request-id'], async () => actions[name](session, body))
+        await runOnce(req.headers['x-request-id'], async () => actions[action](session, body))
         return json(200, { ok: true })
       }
       if (req.method !== 'GET') return reply(405)
-      if (url.pathname === '/api/events') return stream(session, req, res)
+      if (area === 'api' && action === 'events') return stream(sessions, name, req, res)
+      if (area === 's' && name && !action) {
+        return reply(200, await readFile(path.join(HERE, 'src/index.html')), { 'content-type': 'text/html; charset=utf-8' })
+      }
+      if (url.pathname === '/') {
+        const names = [...sessions.byName.keys()]
+        if (names.length === 1) return reply(303, '', { location: `/s/${encodeURIComponent(names[0])}` })
+        const links = names.map((n) => `<li><a href="/s/${encodeURIComponent(n)}">${escapeHTML(n)}</a></li>`).join('')
+        return reply(200, `<!doctype html><title>Claude Squad</title><link rel="stylesheet" href="/style.css"><main><div class="log">${links ? `<ul>${links}</ul>` : 'No sessions here. In cs, press w on one.'}</div></main>`, { 'content-type': 'text/html; charset=utf-8' })
+      }
       if (!Object.hasOwn(FILES, url.pathname)) return reply(404)
       const [file, type] = FILES[url.pathname]
       return reply(200, await readFile(path.join(HERE, file)), { 'content-type': type })
@@ -108,18 +225,32 @@ export function createServer(session, token) {
   return server
 }
 
-// Always replays from the start; the page swaps its list in one go.
-function stream(session, req, res) {
+// Follows the session of that name, also when it leaves and comes back. Always replays
+// from the start; the page swaps its list in one go.
+function stream(sessions, name, req, res) {
   res.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream' })
   const write = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`)
-  write({ type: 'snapshot', events: session.events, state: session.state, partial: session.partial })
-  session.listeners.add(write)
+  let session
+  const follow = (next) => {
+    session?.listeners.delete(write)
+    session = next
+    if (!session) return write({ type: 'gone' })
+    write({ type: 'snapshot', events: session.events, state: session.state, partial: session.partial })
+    session.listeners.add(write)
+  }
+  const onAdded = (next) => next.spec.name === name && follow(next)
+  follow(sessions.byName.get(name))
+  sessions.watchers.add(onAdded)
   const ping = setInterval(() => write({ type: 'ping' }), 10_000)
-  req.on('close', () => { clearInterval(ping); session.listeners.delete(write) })
+  req.on('close', () => {
+    clearInterval(ping)
+    sessions.watchers.delete(onAdded)
+    session?.listeners.delete(write)
+  })
 }
 
 // Kept across restarts so an open tab reconnects. Delete the file to get a new one.
-async function savedToken(file = path.join(homedir(), '.claude-squad', 'webui-token')) {
+async function savedToken(file) {
   const old = (await readFile(file, 'utf8').catch(() => '')).trim()
   if (old.length >= 32) return old
   const token = randomBytes(24).toString('base64url')
@@ -129,21 +260,31 @@ async function savedToken(file = path.join(homedir(), '.claude-squad', 'webui-to
 
 async function main() {
   const { values: o } = parseArgs({ options: {
-    cwd: { type: 'string', default: process.cwd() },
     port: { type: 'string', default: '7433' },
+    'state-dir': { type: 'string', default: path.join(homedir(), '.claude-squad') },
+    // Standalone use, without cs:
+    cwd: { type: 'string' },
     model: { type: 'string' },
     resume: { type: 'string' },
   } })
+  await mkdir(o['state-dir'], { recursive: true })
+  const claudePath = realpathSync(execFileSync('bash', ['-c', 'command -v claude'], { encoding: 'utf8' }).trim())
+  const token = await savedToken(path.join(o['state-dir'], 'webui-token'))
+  const sessions = new Sessions({ claudePath,
+    // Standalone sessions are not remembered.
+    file: o.cwd ? null : path.join(o['state-dir'], 'webui-sessions.json') })
+  const server = createServer(sessions, token)
+  // Listening first: a second server fails here, before it opens anything.
+  await new Promise((ok, fail) => server.once('error', fail).listen(Number(o.port), '127.0.0.1', ok))
+  const quit = () => { for (const s of sessions.byName.values()) s.shutdown(); process.exit(0) }
+  process.on('SIGINT', quit).on('SIGTERM', quit)
+  console.log(`${new Date().toISOString()} listening on port ${server.address().port}`)
+  if (!o.cwd) return sessions.load()
+
   const cwd = realpathSync(o.cwd)
   if (!statSync(cwd).isDirectory()) throw new Error(`${cwd} is not a directory`)
-  const claudePath = realpathSync(execFileSync('bash', ['-c', 'command -v claude'], { encoding: 'utf8' }).trim())
-  const session = new Session({ cwd, claudePath, model: o.model, resume: o.resume })
-  const token = await savedToken()
-  const server = createServer(session, token)
-  await new Promise((ok, fail) => server.once('error', fail).listen(Number(o.port), '127.0.0.1', ok))
-  console.log(`Working in ${cwd}\nOpen http://localhost:${server.address().port}/?token=${token}`)
-  const quit = () => { session.shutdown(); process.exit(0) }
-  process.on('SIGINT', quit).on('SIGTERM', quit)
+  const session = sessions.add({ name: path.basename(cwd), cwd, model: o.model, resume: o.resume })
+  console.log(`Open http://localhost:${server.address().port}/?token=${token}`)
   try {
     await session.open()
     console.log(`Claude is ready, billed to: ${session.state.plan}`)

@@ -18,14 +18,14 @@ button:hover:not(:disabled) { border-color: var(--dim) }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
 .primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent) }
 .danger { color: var(--bad) }
-kbd { font: inherit; font-size: 12px; opacity: .7; margin-left: 8px }
+kbd { font: inherit; font-size: 12px; opacity: .7 } button kbd { margin-left: 8px }
 .dim { color: var(--dim) }
 .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
 .grow { flex: 1 }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
 
 .top { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel) }
-.top .dim { font-size: 13px }
+.top .clip, .top .dim { font-size: 13px }
 .badge { font-size: 13px; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--line); white-space: nowrap }
 .badge.busy { color: var(--accent) } .badge.wait { color: var(--wait); border-color: currentColor }
 

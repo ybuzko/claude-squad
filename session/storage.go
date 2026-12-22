@@ -40,6 +40,7 @@ type InstanceData struct {
 	Reopened   bool      `json:"reopened,omitempty"`
 	ForReview  bool      `json:"for_review,omitempty"`
 	ReviewPR   int       `json:"review_pr,omitempty"`
+	InWeb      bool      `json:"in_web,omitempty"`
 
 	LinearSeenAt time.Time `json:"linear_seen_at,omitempty"`
 

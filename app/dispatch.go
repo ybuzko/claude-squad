@@ -493,7 +493,8 @@ func planView(view []linear.Issue, active, archived []*session.Instance) viewPla
 			inst.InView = true
 			plan.changed = true
 		case !present && inst.InView:
-			if !isBusy(inst) {
+			// One in the web UI is archived once it is back.
+			if !isBusy(inst) && !inst.InWeb {
 				plan.archive = append(plan.archive, inst)
 			}
 		}

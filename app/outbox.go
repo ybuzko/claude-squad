@@ -349,7 +349,7 @@ func (m *home) deliverOutbox() []tea.Cmd {
 			}
 			continue
 		}
-		if served[inst] || m.delivering[inst] || inst.Restoring || inst.Pausing || inst.Status == session.Loading || inst.Attached() {
+		if served[inst] || m.delivering[inst] || inst.Restoring || inst.Pausing || inst.Status == session.Loading || inst.Attached() || inst.InWeb {
 			continue
 		}
 		if ext == outboxResumeExt {

@@ -70,6 +70,23 @@ func (p *PreviewPane) UpdateContent(instance *session.Instance) error {
 	case instance.Status == session.Loading:
 		p.setFallbackState("Setting up workspace...")
 		return nil
+	case instance.InWeb && instance.Pausing:
+		p.setFallbackState("Moving to the web UI: stopping Claude here, continuing the conversation there...")
+		return nil
+	case instance.InWeb && instance.Restoring:
+		p.setFallbackState("Coming back from the web UI: continuing the conversation here...")
+		return nil
+	case instance.InWeb:
+		state := instance.WebState
+		if state == "" {
+			state = "checking"
+		}
+		p.setFallbackState(lipgloss.JoinVertical(lipgloss.Center,
+			fmt.Sprintf("Open in the web UI (%s).", state),
+			"",
+			"Press enter to open it in the browser, or w to bring it back here.",
+		))
+		return nil
 	case instance.Pausing:
 		p.setFallbackState("Pausing: committing work to the branch, removing the worktree, stopping Claude...")
 		return nil

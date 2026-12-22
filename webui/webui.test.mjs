@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { billingProblem, planEnv } from './engine.mjs'
-import { createServer } from './server.mjs'
+import { createServer, Sessions } from './server.mjs'
 import { openElsewhere, Session } from './session.mjs'
 
 const until = async (fn) => {
@@ -24,7 +24,7 @@ async function setup() {
         interrupt: async () => {}, setMode: async () => {}, close: () => o.onClosed({ expected: true }) }
     },
   }
-  const session = new Session({ cwd: tmpdir(), engine, elsewhere: async () => null })
+  const session = new Session({ name: 'A 1', cwd: tmpdir(), engine, elsewhere: async () => null })
   await session.open()
   const ask = (tool, input, extra) => {
     const ac = new AbortController()
@@ -149,7 +149,9 @@ test('finds a running Claude by its session file, not a dead or reused pid', asy
 
 test('server rejects wrong host, origin and token', async (t) => {
   const { session } = await setup()
-  const server = createServer(session, 'tok')
+  const sessions = new Sessions({ file: path.join(mkdtempSync(path.join(tmpdir(), 'cs-webui-')), 's.json') })
+  sessions.byName.set('A 1', session)
+  const server = createServer(sessions, 'tok')
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   t.after(() => { server.closeAllConnections(); server.close() })
   const { port } = server.address()
@@ -158,7 +160,7 @@ test('server rejects wrong host, origin and token', async (t) => {
     req.on('error', reject).end(body)
   })
   const good = { host: `localhost:${port}`, origin: `http://localhost:${port}`, cookie: `cs_webui_${port}=tok` }
-  const shell = async (headers) => (await call('POST', '/api/shell', headers, '{"command":"true"}')).statusCode
+  const shell = async (headers) => (await call('POST', '/api/A%201/shell', headers, '{"command":"true"}')).statusCode
   assert.equal(await shell(good), 200)
   const shells = () => session.events.filter((e) => e.type === 'shell').length
   const before = shells()
@@ -169,10 +171,75 @@ test('server rejects wrong host, origin and token', async (t) => {
   assert.equal(await shell({ ...good, origin: 'https://evil.test' }), 403)
   assert.equal(await shell({ host: good.host, cookie: good.cookie }), 403)
   assert.equal(await shell({ ...good, cookie: `cs_webui_${port}=bad` }), 403)
-  assert.equal((await call('GET', '/api/events', { host: good.host })).statusCode, 403)
+  assert.equal((await call('GET', '/api/A%201/events', { host: good.host })).statusCode, 403)
   assert.equal((await call('GET', '/?token=bad', { host: good.host })).statusCode, 403)
   const login = await call('GET', '/?token=tok', { host: good.host })
   assert.equal(login.statusCode, 303)
   assert.match(login.headers['set-cookie'][0], /HttpOnly; SameSite=Strict/)
   assert.equal((await call('GET', '/../server.mjs', good)).statusCode, 404)
+})
+
+test('cs hands a session over and takes it back', async (t) => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), 'cs-webui-')), 's.json')
+  const started = []
+  let current
+  const engine = { history: async () => [], start: async (o) => {
+    current = o
+    started.push(o)
+    return { plan: 'Team', commands: [], send: () => {}, note: () => {}, interrupt: async () => {}, setMode: async () => {}, close: () => o.onClosed({ expected: true }) }
+  } }
+  const make = () => new Sessions({ file, engine, elsewhere: async () => null })
+  const sessions = make()
+  const server = createServer(sessions, 'tok')
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const base = `http://127.0.0.1:${server.address().port}`
+  const ctl = async (method, action, body, token = 'tok') => {
+    const res = await fetch(`${base}/ctl/${action}`, { method, headers: { authorization: `Bearer ${token}` }, body: body && JSON.stringify(body) })
+    return { status: res.status, ...await res.json().catch(() => ({})) }
+  }
+  const spec = { name: 'TSA-1', title: 'T', cwd: tmpdir(), session_id: 'c1', append_system_prompt: 'recap', env: { CS_STATUS_KEY: 'TSA-1', PATH: 'evil' } }
+  assert.equal((await ctl('POST', 'open', spec, 'bad')).status, 403)
+  const { path: login } = await ctl('POST', 'open', spec)
+  assert.deepEqual([current.resume, current.append, current.env], ['c1', 'recap', { CS_STATUS_KEY: 'TSA-1' }])
+  await ctl('POST', 'open', spec)
+  assert.equal(started.length, 1, 'opening again is harmless')
+
+  const res = await fetch(base + login, { redirect: 'manual' })
+  assert.deepEqual([res.status, res.headers.get('location')], [303, '/s/TSA-1'])
+  assert.equal((await fetch(`${base}/login?code=nope`)).status, 403)
+
+  current.onMessage({ type: 'system', subtype: 'init', session_id: 'c2' }) // as after /clear
+  sessions.byName.get('TSA-1').send('hi')
+  assert.match((await ctl('POST', 'release', { name: 'TSA-1' })).error, /working/)
+  await sessions.saving
+  const again = make()
+  await again.load()
+  await again.byName.get('TSA-1').opening
+  assert.equal(started.length, 2, 'a restarted server opens it again')
+  assert.equal(started[1].resume, 'c2')
+
+  assert.equal((await ctl('POST', 'release', { name: 'TSA-1', force: true })).session_id, 'c2')
+  assert.deepEqual((await ctl('GET', 'sessions')).sessions, [])
+  assert.equal((await ctl('POST', 'release', { name: 'TSA-1' })).session_id, null)
+
+  // A tab left open follows the session when it comes back.
+  const tab = await fetch(`${base}/api/TSA-1/events`, { headers: { cookie: `cs_webui_${server.address().port}=tok` } })
+  const reader = tab.body.pipeThrough(new TextDecoderStream()).getReader()
+  let got = ''
+  const see = async (what) => { while (!got.includes(what)) got += (await reader.read()).value }
+  await see('"type":"gone"')
+  setImmediate(() => ctl('POST', 'open', spec))
+  await see('"status":"open"')
+  await reader.cancel()
+
+  // Back to cs from the page: listed as returned until cs collects it, never reopened.
+  await ctl('POST', 'open', spec)
+  await fetch(`${base}/api/TSA-1/hand_back`, { method: 'POST', headers: { origin: base, cookie: `cs_webui_${server.address().port}=tok` } })
+  assert.equal((await ctl('GET', 'sessions')).sessions[0].status, 'returned')
+  await sessions.saving
+  const n = started.length
+  await make().load()
+  assert.equal(started.length, n)
+  assert.equal((await ctl('POST', 'release', { name: 'TSA-1' })).session_id, 'c1')
 })

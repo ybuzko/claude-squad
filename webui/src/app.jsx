@@ -10,6 +10,8 @@ DOMPurify.addHook('afterSanitizeAttributes', (n) => {
 })
 const toHTML = (tokens) => DOMPurify.sanitize(marked.parser(tokens), { FORBID_TAGS: ['style', 'form', 'input', 'button'] })
 
+const NAME = location.pathname.split('/')[2] ?? ''
+
 let showError = () => {}
 // The Windows-to-WSL localhost relay sometimes drops or hangs a connection, so a request
 // is retried. The server runs each request id once, however many times it arrives.
@@ -19,7 +21,7 @@ async function post(action, body = {}) {
     if (attempt) await new Promise((r) => setTimeout(r, 150 * attempt))
     let res, text
     try {
-      res = await fetch(`/api/${action}`, { method: 'POST', body: JSON.stringify(body), headers: { 'x-request-id': id }, signal: AbortSignal.timeout(2500) })
+      res = await fetch(`/api/${NAME}/${action}`, { method: 'POST', body: JSON.stringify(body), headers: { 'x-request-id': id }, signal: AbortSignal.timeout(2500) })
       text = await res.text()
     } catch { continue }
     if (res.ok) return true
@@ -42,7 +44,7 @@ const draw = () => {
   document.hidden ? setTimeout(run, 200) : requestAnimationFrame(run)
 }
 function connect() {
-  const es = new EventSource('/api/events')
+  const es = new EventSource(`/api/${NAME}/events`)
   let timer
   const again = (ms) => { clearTimeout(timer); timer = setTimeout(() => { es.close(); online = false; draw(); connect() }, ms) }
   again(5000)
@@ -53,7 +55,8 @@ function connect() {
     if (e.type === 'snapshot') {
       view = emptyView(); state = e.state; partial = e.partial; online = true
       for (const x of e.events) apply(view, x)
-    } else if (e.type === 'restart') { view = emptyView(); partial = '' }
+    } else if (e.type === 'gone') { state = { ...state, name: state.name ?? decodeURIComponent(NAME), status: 'gone', busy: false }; online = true; partial = '' }
+    else if (e.type === 'restart') { view = emptyView(); partial = '' }
     else if (e.type === 'state') { state = e.state; if (!state.busy) partial = '' }
     else if (e.type === 'delta') partial += e.text
     else { if (e.type === 'text' && !e.sub) partial = ''; apply(view, e) }
@@ -242,6 +245,7 @@ function Composer({ busy, open, commands }) {
 
 // ---- page
 
+const STATUS = { starting: 'Starting', released: 'Stopped', failed: 'Stopped', returned: 'In cs', gone: 'In cs' }
 const MODES = { default: 'Ask before acting', acceptEdits: 'Accept file edits', plan: 'Plan only', auto: 'Auto' }
 
 function App() {
@@ -273,7 +277,8 @@ function App() {
     }
   }, [])
   const waiting = view.items.filter((i) => i.kind === 'ask' && !i.outcome).length
-  useEffect(() => { document.title = `${waiting ? `(${waiting}) ` : ''}${(state.cwd ?? '').split('/').pop() || 'Claude Squad'}` }, [waiting, state.cwd])
+  const label = state.name ?? ''
+  useEffect(() => { document.title = `${waiting ? `(${waiting}) ` : ''}${label || 'Claude Squad'}` }, [waiting, label])
   // Follow new output only from the bottom, and never while text is selected.
   // Rows get their real height only once drawn, so this also runs when the log resizes.
   const toBottom = () => {
@@ -295,17 +300,22 @@ function App() {
     lastTop.current = s.scrollTop
   }
   const open = online && state.status === 'open'
-  const command = `cd '${(state.cwd ?? '').replaceAll("'", `'\\''`)}' && claude --resume ${state.sessionId}`
+  // The link cs registers for its notifications: it brings the cs window forward with
+  // this session selected. It must be opened straight from the click.
+  const backToCS = () => {
+    location.href = `cs-focus:${encodeURIComponent(label)}`
+    if (open) post('hand_back')
+  }
   return <>
     <header class="top">
-      <b class="clip" title={state.cwd}>{(state.cwd ?? '').split('/').pop()}</b>
-      <span class={`badge ${waiting ? 'wait' : state.busy ? 'busy' : ''}`}>{!online ? 'Disconnected' : waiting ? 'Needs you' : state.status !== 'open' ? state.status : state.busy ? state.activity === 'compacting' ? 'Compacting' : 'Working' : 'Idle'}</span>
+      <b title={state.cwd}>{label}</b>{state.title && <span class="clip">{state.title}</span>}
+      <span class={`badge ${waiting ? 'wait' : state.busy ? 'busy' : ''}`}>{!online ? 'Disconnected' : waiting ? 'Needs you' : state.status !== 'open' ? STATUS[state.status] ?? state.status : state.busy ? state.activity === 'compacting' ? 'Compacting' : 'Working' : 'Idle'}</span>
       <span class="dim">{state.model} {state.plan && `· ${state.plan}`}</span>
       <span class="grow" />
       <select aria-label="Permission mode" value={state.mode} disabled={!open} onChange={(e) => post('mode', { mode: e.currentTarget.value })}>
         {Object.entries(MODES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
       </select>
-      <button disabled={!open || state.busy || !state.sessionId} onClick={() => post('release')}>Open in terminal</button>
+      {state.fromCS && open && <button disabled={state.busy} title={state.busy ? 'Claude is working. Stop it or wait first.' : 'Continue this session in the cs terminal'} onClick={backToCS}>Back to cs</button>}
     </header>
     <main ref={scroller} onScroll={onScroll} onPointerDown={(e) => { pointer.down = e.button === 0 }}>
       <div class="log">
@@ -315,10 +325,10 @@ function App() {
     </main>
     <footer>
       {error && <div class="banner error" role="alert">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
-      {state.status === 'released' && <div class="banner">
-        <div>Closed here. Continue in a terminal with:<br /><code>{command}</code></div>
-        <button onClick={() => navigator.clipboard.writeText(command)}>Copy</button>
-        <button class="primary" onClick={() => { setError(''); post('take_back') }}>Take back</button></div>}
+      {['released', 'failed'].includes(state.status) && <div class="banner"><div>Claude is not running for this session.</div>
+        <button class="primary" onClick={() => { setError(''); post('start') }}>Start it again</button></div>}
+      {['returned', 'gone'].includes(state.status) && <div class="banner"><div>This session continues in cs. Press <kbd>w</kbd> there to bring it back here.</div>
+        <button onClick={backToCS}>Show it in cs</button></div>}
       <Composer busy={open && state.busy} open={open} commands={state.commands ?? []} />
     </footer>
   </>

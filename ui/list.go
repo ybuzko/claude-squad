@@ -22,6 +22,10 @@ const pausedIcon = "‖ "
 const blockedIcon = "! "
 const doneIcon = "✓ "
 
+// webIcon marks an idle session in the web UI. Working and blocked ones there look as
+// they do in the terminal; the row's second line says where they are.
+const webIcon = "◇ "
+
 var readyStyle = lipgloss.NewStyle().
 	Foreground(lipgloss.AdaptiveColor{Light: "#51bd73", Dark: "#51bd73"})
 
@@ -123,6 +127,15 @@ func (l *List) SetLinearMode(enabled bool) {
 func statusRank(i *session.Instance) int {
 	if i.Restoring || i.Pausing {
 		return 0
+	}
+	if i.InWeb {
+		switch i.WebState {
+		case session.WebWorking:
+			return 0
+		case session.WebNeedsYou:
+			return 1
+		}
+		return 2
 	}
 	switch i.Status {
 	case session.Running, session.Loading:
@@ -393,6 +406,17 @@ func (r *InstanceRenderer) setWidth(width int) {
 // statusGlyph is the icon shown after an instance's title for its status.
 func (r *InstanceRenderer) statusGlyph(i *session.Instance, bg lipgloss.TerminalColor) string {
 	var join string
+	if i.InWeb {
+		switch i.WebState {
+		case session.WebWorking:
+			return fmt.Sprintf("%s ", r.spinner.View())
+		case session.WebNeedsYou:
+			return blockedStyle.Background(bg).Render(blockedIcon)
+		case session.WebIdle:
+			return readyStyle.Background(bg).Render(webIcon)
+		}
+		return pausedStyle.Background(bg).Render(webIcon)
+	}
 	switch i.Status {
 	case session.Running, session.Loading:
 		join = fmt.Sprintf("%s ", r.spinner.View())
@@ -501,6 +525,10 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 		if i.ForReview {
 			subtitle = fmt.Sprintf("review #%d: %s", i.ReviewPR, i.IssueTitle)
 		}
+	}
+
+	if i.InWeb {
+		subtitle = "web: " + subtitle
 	}
 
 	remainingWidth := r.width

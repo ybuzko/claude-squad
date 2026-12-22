@@ -296,7 +296,7 @@ func (m *home) deliveryRoom() int {
 // reviewFinished reports whether inst was here only to review PRs that are all closed
 // by now, and the user has opened it since and left it alone for a while.
 func (m *home) reviewFinished(inst *session.Instance, now time.Time) bool {
-	if !inst.ForReview || inst.InView || isBusy(inst) || m.delivering[inst] {
+	if !inst.ForReview || inst.InView || isBusy(inst) || m.delivering[inst] || inst.InWeb {
 		return false
 	}
 	if _, starting := m.reviews.inflight[inst]; starting {
@@ -362,7 +362,7 @@ func (m *home) startReview(job reviewJob) tea.Cmd {
 	}
 
 	if _, starting := w.inflight[inst]; starting || m.delivering[inst] || inst.Restoring || inst.Pausing ||
-		inst.Status == session.Loading || inst.Attached() {
+		inst.Status == session.Loading || inst.Attached() || inst.InWeb {
 		return nil
 	}
 	if inst.Paused() {

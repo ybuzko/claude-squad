@@ -55,6 +55,9 @@ type Menu struct {
 	linearMode bool
 	// archiveMode shows the archive's keys (restore, delete, back) instead.
 	archiveMode bool
+	// webEnabled adds the web UI key; actions is the size of the action group.
+	webEnabled bool
+	actions    int
 }
 
 // SetArchiveMode switches the menu to the archive view's keys and back.
@@ -161,6 +164,13 @@ func (m *Menu) addInstanceOptions() {
 		pause = keys.KeyResume
 	}
 	actionGroup := []keys.KeyName{keys.KeyEnter, pause, keys.KeySubmit}
+	switch {
+	case m.instance.InWeb:
+		actionGroup = []keys.KeyName{keys.KeyWebOpen, keys.KeyWebBack, keys.KeySubmit}
+	case m.webEnabled:
+		actionGroup = []keys.KeyName{keys.KeyEnter, keys.KeyWeb, pause, keys.KeySubmit}
+	}
+	m.actions = len(actionGroup)
 
 	// Navigation group (when in diff tab)
 	if m.activeTab == DiffTab || m.activeTab == TerminalTab {
@@ -177,6 +187,9 @@ func (m *Menu) addInstanceOptions() {
 	m.options = options
 }
 
+// SetWebEnabled shows the web UI key.
+func (m *Menu) SetWebEnabled(enabled bool) { m.webEnabled = enabled }
+
 // SetSize sets the width of the window. The menu will be centered horizontally within this width.
 func (m *Menu) SetSize(width, height int) {
 	m.width = width
@@ -191,13 +204,14 @@ func (m *Menu) String() string {
 	if m.linearMode {
 		mgmt = 4
 	}
+	actions := max(m.actions, 3)
 	groups := []struct {
 		start int
 		end   int
 	}{
-		{0, mgmt},            // Instance management group (n, [t], D, a)
-		{mgmt, mgmt + 3},     // Action group (enter, pause/resume, push)
-		{mgmt + 4, mgmt + 6}, // System group (tab, help, q)
+		{0, mgmt},                                // Instance management group (n, [t], D, a)
+		{mgmt, mgmt + actions},                   // Action group (enter, [web], pause/resume, push)
+		{mgmt + actions + 1, mgmt + actions + 3}, // System group (tab, help, q)
 	}
 	if m.archiveMode && m.state != StateNewInstance && m.state != StatePrompt {
 		groups = []struct {

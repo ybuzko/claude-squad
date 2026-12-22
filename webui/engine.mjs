@@ -18,7 +18,7 @@ export function billingProblem(account) {
   return null
 }
 
-export async function start({ cwd, claudePath, model, mode, resume, onMessage, onPermission, onClosed }) {
+export async function start({ cwd, claudePath, model, mode, resume, append, env, onMessage, onPermission, onClosed }) {
   const queue = []
   let wake = null
   let closed = false
@@ -37,11 +37,11 @@ export async function start({ cwd, claudePath, model, mode, resume, onMessage, o
     prompt: input(),
     options: {
       cwd, model, resume,
-      env: planEnv(),
+      env: { ...planEnv(), ...env },
       pathToClaudeCodeExecutable: claudePath,
       permissionMode: mode,
       settingSources: ['user', 'project', 'local'],
-      systemPrompt: { type: 'preset', preset: 'claude_code' },
+      systemPrompt: { type: 'preset', preset: 'claude_code', append },
       includePartialMessages: true,
       canUseTool: onPermission,
     },
