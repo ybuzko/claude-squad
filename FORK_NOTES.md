@@ -195,10 +195,25 @@ claude.ai Slack connector in a headless `claude -p`.
   a watch is active): one `claude -p --model haiku` for all watches, from
   `~/.claude-squad/slackwatch`, with skills off, no built-in tools but ToolSearch, a
   short system prompt, the Slack read tools allowed, the write tools denied, and
-  `--json-schema` output. `--bare` and `--strict-mcp-config` both drop the claude.ai
-  connectors, so the poll still loads every connector's server instructions (~60k
-  tokens): ~$0.015 and ~15 s per poll (tested 2026-12-21). `slack_watch.mcp_config`
-  (with `tool_prefix`) can point the poller at a Slack MCP server of its own instead.
+  `--json-schema` output.
+- **Loading only Slack:** a plain run loads every claude.ai connector (~60k tokens of
+  server instructions and 1,446 deferred tool names: ~$0.015 and ~15 s a poll).
+  `--bare`, `--strict-mcp-config`, `--setting-sources ""` and
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false` drop Slack too; `deniedMcpServers` via `--settings`,
+  a project's `disabledMcpServers` and `CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS_EXCEPT` are
+  ignored by `-p` (2.1.354). What works (undocumented, tested 2026-12-21): declare the
+  connector yourself in `slack_watch.mcp_config` with Claude Code's own `claudeai-proxy`
+  type, under a name not starting with `claude.ai ` (that name is refused by policy),
+  and set `tool_prefix` to `mcp__<name>__`. The poller then runs `--strict-mcp-config`:
+  30 tools, ~$0.003 and ~5 s a poll. The id is the connector's `mcpsrv_…` id; find it
+  with `claude -p --debug … 'ok'` and `grep 'claude.ai Slack": Using claude.ai proxy'
+  ~/.claude/debug/latest`. If a Claude Code update breaks it, polls fail and notify;
+  remove both keys to fall back to the connector as Claude Code loads it.
+
+  ```json
+  {"mcpServers": {"slackproxy": {"type": "claudeai-proxy",
+    "url": "https://mcp-proxy.anthropic.com/v1/mcp/mcpsrv_…", "id": "mcpsrv_…"}}}
+  ```
 - **Checking:** the model only fetches and labels. cs keeps per watch the newest ts seen
   and counts only messages newer than it (malformed ts are skipped and logged); a
   posted draft must be newer than the draft and, with `my_user_id` set, yours. The
@@ -465,6 +480,8 @@ turn (`Stop`) from a resume (`SessionStart`).
     "poll_interval_sec": 300,
     "model": "haiku",
     "my_user_id": "U0BLCUVJ4GY",
+    "mcp_config": "/home/yaroslav/.claude-squad/slackwatch/slack-mcp.json",
+    "tool_prefix": "mcp__slackproxy__",
     "wake_prompt": "There are new replies on the Slack thread you are watching (watch {ID}): {WHERE}. …"
   },
   "instance_limit": 50,
