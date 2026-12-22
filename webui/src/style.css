@@ -74,6 +74,11 @@ main { flex: 1; overflow-y: auto; overflow-anchor: none }
 
 summary { display: flex; gap: 8px; align-items: center; cursor: pointer; list-style: none; font-size: 14px }
 summary b { white-space: nowrap; font-weight: 600 } summary em { color: var(--bad); font-style: normal }
+.tools > summary .what { color: var(--dim); flex: none; max-width: 100% } .tools > summary:hover .what { color: inherit }
+.tools > summary .dim { white-space: nowrap }
+.twist { flex: none; width: 6px; height: 6px; margin: 0 3px 0 1px; border: solid var(--dim); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg) }
+.tools[open] > summary .twist { transform: rotate(45deg) } .tools.running > summary .twist { border-color: var(--accent) }
+.inside { margin: 8px 0 0 3px; padding-left: 14px; border-left: 1px solid var(--line) } .inside > .item:last-child { margin-bottom: 0 }
 .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok) }
 .failed .dot { background: var(--bad) } .running .dot { background: var(--accent) }
 details .out, .shell .out { max-height: 360px }

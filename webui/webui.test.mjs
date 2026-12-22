@@ -335,3 +335,21 @@ test('the page lists the sessions of cs, follows one in the terminal, and asks t
   await reader.cancel()
   await until(() => sessions.previews.size === 0)
 })
+
+test('tool calls between responses fold into one described row', async () => {
+  const { fold, describe } = await import('./src/tools.js')
+  const t = (key, name, input = {}, more = {}) => ({ key, kind: 'tool', name, input, ...more })
+  const ask = (key, tool, outcome) => ({ key, kind: 'ask', ask: { tool }, outcome })
+  const rows = fold([
+    { key: 'u', kind: 'user' },
+    t('1', 'Read', { file_path: 'a' }), t('2', 'Read', { file_path: 'a' }), t('3', 'Read', { file_path: 'b' }), t('4', 'Bash'), ask('5', 'Bash', 'allowed'),
+    { key: 'x', kind: 'text' },
+    t('6', 'mcp__claude_ai_Linear__get_issue'), t('7', 'mcp__claude_ai_Linear__list_comments'), t('8', 'ToolSearch'),
+    ask('9', 'Bash'),
+    t('10', 'Agent'), { key: '11', kind: 'text', sub: true }, t('12', 'Bash', {}, { sub: true }),
+    t('13', 'ExitPlanMode'),
+  ])
+  assert.deepEqual(rows.map((r) => r.kind === 'tools' ? describe(r.items) : r.key),
+    ['u', 'Read 2 files, ran 1 shell command', 'x', 'Called Linear 2 times', '9', 'Ran 1 agent', '13'])
+  assert.equal(rows[1].key, 'g-1')
+})

@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { apply, emptyView, liveKey } from './store.js'
+import { describe, fold } from './tools.js'
 
 DOMPurify.addHook('afterSanitizeAttributes', (n) => {
   if (n.tagName === 'A') { n.setAttribute('target', '_blank'); n.setAttribute('rel', 'noopener noreferrer') }
@@ -148,14 +149,30 @@ function ToolInput({ name, input }) {
 const summary = (name, i) => i.description ?? i.file_path ?? i.pattern ?? i.command ?? i.skill ?? i.query ?? i.url ?? i.prompt ?? ''
 const toolName = (n) => n.replace(/^mcp__/, '').replace('__', ' · ')
 
-function Tool({ item }) {
-  const [open, setOpen] = useState(false)
+function Tool({ item, expanded = false }) {
+  const [open, setOpen] = useState(expanded)
   const status = item.result === undefined ? 'running' : item.isError ? 'failed' : 'ok'
   return <details class={`tool ${status}`} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
     <summary><i class="dot" /><b>{toolName(item.name)}</b> <span class="dim clip">{String(summary(item.name, item.input))}</span>{status === 'failed' && <em>failed</em>}</summary>
     {open && <><ToolInput name={item.name} input={item.input} />{item.result && <pre class="out">{item.result}</pre>}</>}
   </details>
 }
+
+// The tool calls between two responses. While one runs, the line says which.
+const Tools = memo(({ items, busy }) => {
+  const [open, setOpen] = useState(false)
+  const tools = items.filter((i) => i.kind === 'tool')
+  const running = busy && tools.findLast((i) => i.result === undefined)
+  const said = running || tools.length === 1 && tools[0]
+  const failed = tools.filter((i) => i.isError).length
+  const denied = items.filter((i) => i.kind === 'ask' && i.outcome === 'denied').length
+  return <details class={`tools ${running ? 'running' : ''}`} open={open} onToggle={(e) => { if (e.target === e.currentTarget) setOpen(e.currentTarget.open) }}>
+    <summary><i class="twist" /><span class="what">{describe(items)}</span>
+      {said && <span class="dim clip">{String(summary(said.name, said.input))}</span>}
+      {failed > 0 && <span class="dim">{failed} failed</span>}{denied > 0 && <em>{denied} denied</em>}</summary>
+    {open && <div class="inside">{items.map((i) => i.kind === 'tool' && tools.length === 1 ? <Tool key={i.key} item={i} expanded /> : <Row key={i.key} item={i} />)}</div>}
+  </details>
+}, (a, b) => a.busy === b.busy && a.items.length === b.items.length && a.items.every((x, i) => x === b.items[i]))
 
 function Shell({ item }) {
   const box = useRef()
@@ -404,6 +421,13 @@ function App() {
     else if (s.scrollTop < lastTop.current) follow.current = false // scrolled up, not just grown
     lastTop.current = s.scrollTop
   }
+  // Opening a row at the bottom must not scroll its first line away.
+  const onClick = (e) => {
+    const row = e.target.closest('summary')?.parentElement
+    if (!row) return
+    if (!row.open) follow.current = false
+    else requestAnimationFrame(() => requestAnimationFrame(onScroll))
+  }
   const open = online && state.status === 'open'
   // Running in the terminal: the page only shows it, and cs knows what it is doing.
   const watching = ['loading', 'terminal', 'returned'].includes(state.status)
@@ -437,9 +461,11 @@ function App() {
       </select>}
       {state.fromCS && open && <button disabled={state.busy} title={state.busy ? 'Claude is working. Stop it or wait first.' : 'Continue this session in the cs terminal'} onClick={backToCS}>Back to cs</button>}
     </header>
-    <main ref={scroller} onScroll={onScroll} onPointerDown={(e) => { pointer.down = e.button === 0 }}>
+    <main ref={scroller} onScroll={onScroll} onClick={onClick} onPointerDown={(e) => { pointer.down = e.button === 0 }}>
       <div class="log">
-        {(partial ? [...view.items, { key: liveKey(view), kind: 'text', text: partial }] : view.items).map((item) => <Row key={item.key} item={item} />)}
+        {fold(partial ? [...view.items, { key: liveKey(view), kind: 'text', text: partial }] : view.items).map((item) => item.kind === 'tools'
+          ? <div key={item.key} class="item"><Tools items={item.items} busy={!!busy && item.items.some((i) => i.kind === 'tool' && i.result === undefined)} /></div>
+          : <Row key={item.key} item={item} />)}
         {!name && <p class="dim">Pick a session on the left.</p>}
         {name && state.status === 'gone' && <p class="dim">{list.cs ? 'There is no such session in cs. It may be archived.' : 'Waiting for cs.'}</p>}
         {name && (!state.status || state.status === 'loading') && <p class="dim">Loading the conversation…</p>}
