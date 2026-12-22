@@ -153,3 +153,38 @@ func TestWebIsOffWithoutConfig(t *testing.T) {
 	m.SetSize(200, 1)
 	assert.Contains(t, m.String(), "back from web")
 }
+
+func TestWebPageAsksToMoveASession(t *testing.T) {
+	h := newPollHome(t)
+	fakeWebUI(t, h, "")
+	inst := ticket("TSA-1", session.Running, true)
+	inst.ClaudeSessionID = "c1"
+	inst.NewsAt = time.Now()
+	h.list.AddInstance(inst)
+	want := func(w webclient.Wanted) {
+		w.Name = "TSA-1"
+		h.handleWebPollDone(webPollDoneMsg{wanted: []webclient.Wanted{w, {Name: "gone", Move: true}}})
+	}
+
+	assert.Equal(t, webclient.RowWorking, webRow(inst).State)
+	assert.True(t, webRow(inst).News)
+	want(webclient.Wanted{Seen: true})
+	assert.False(t, webRow(inst).News)
+	assert.False(t, inst.InWeb)
+
+	want(webclient.Wanted{Move: true})
+	assert.False(t, inst.InWeb, "not mid-turn unless told to")
+	require.Len(t, h.webNotices, 1)
+	want(webclient.Wanted{Move: true, Force: true})
+	assert.True(t, inst.InWeb)
+	assert.True(t, webRow(inst).Moving)
+
+	// An error reaches the page, also when the next sync does not.
+	h.webNotices = nil
+	h.handleWebOpened(webOpenedMsg{instance: inst, fromPage: true, err: assert.AnError})
+	require.Len(t, h.webNotices, 1)
+	sent := h.webNotices
+	h.webNotices = nil
+	h.handleWebPollDone(webPollDoneMsg{err: webclient.ErrNotRunning, unsent: sent})
+	assert.Equal(t, sent, h.webNotices)
+}

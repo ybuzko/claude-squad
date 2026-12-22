@@ -1,5 +1,6 @@
 // One conversation: turns engine messages, approvals and shell commands into a list of
 // small events that the page replays. The page holds no state the server does not have.
+import { Transcript } from './transcript.mjs'
 import { randomUUID } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -53,8 +54,8 @@ export class Session {
   seen = new Set()
 
   // spec is what it takes to open the session again after a server restart.
-  constructor({ claudePath, engine = sdkEngine, elsewhere = openElsewhere, ...spec }) {
-    Object.assign(this, { claudePath, engine, elsewhere, spec })
+  constructor({ claudePath, engine = sdkEngine, elsewhere = openElsewhere, transcript = (id) => new Transcript(id), ...spec }) {
+    Object.assign(this, { claudePath, engine, elsewhere, transcript, spec })
     const { name, title, cwd, mode = 'default', resume = null, fromCS = false } = spec
     Object.assign(this.state, { name, title, cwd, mode, sessionId: resume, fromCS })
   }
@@ -102,15 +103,31 @@ export class Session {
   }
 
   async loadHistory() {
-    const past = await this.engine.history(this.state.sessionId, this.state.cwd)
+    this.file = this.transcript(this.state.sessionId)
+    const past = await this.file.read()
     this.events = []
     this.seen.clear()
     this.live('restart')
+    if (this.file.cut) this.emit('info', { text: 'This conversation is long. Only its last part is shown.' })
     for (const m of past) this.onMessage(m, true)
   }
 
+  // Shows a conversation that runs in the terminal, read-only, and follows it.
+  async watch() {
+    this.patch({ status: 'loading' })
+    await this.loadHistory()
+    this.patch({ status: 'terminal' })
+    const again = async () => {
+      if (this.unwatched) return
+      try { for (const m of await this.file.read()) this.onMessage(m, true) } catch (err) { console.error(err.message) }
+      this.timer = setTimeout(again, 700)
+    }
+    again()
+  }
+  unwatch() { this.unwatched = true; clearTimeout(this.timer) }
+
   onMessage(m, past = false) {
-    if (m.uuid && ['assistant', 'user'].includes(m.type)) {
+    if (m.uuid && ['assistant', 'user', 'system'].includes(m.type)) {
       if (this.seen.has(m.uuid)) return // compaction replays earlier messages
       this.seen.add(m.uuid)
     }

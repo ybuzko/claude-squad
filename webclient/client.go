@@ -108,6 +108,66 @@ func (c *Client) call(ctx context.Context, method, action string, body, out any)
 	return nil
 }
 
+// Row is a session as the page lists it, in the order sent.
+type Row struct {
+	Name string `json:"name"`
+	// ID is the ticket id, or the name for other sessions.
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// State is one of the Row states below.
+	State       string `json:"state"`
+	TicketState string `json:"ticket_state,omitempty"`
+	TicketURL   string `json:"ticket_url,omitempty"`
+	Due         string `json:"due,omitempty"`
+	ReviewPR    int    `json:"review_pr,omitempty"`
+	News        bool   `json:"news,omitempty"`
+	// Moving means cs is moving, resuming or pausing it.
+	Moving    bool   `json:"moving,omitempty"`
+	SessionID string `json:"session_id"`
+	Cwd       string `json:"cwd"`
+}
+
+const (
+	RowWorking  = "working"
+	RowNeedsYou = "needs_you"
+	RowIdle     = "idle"
+	RowPaused   = "paused"
+	RowDone     = "done"
+)
+
+// Notice is something to tell the page about a session.
+type Notice struct {
+	Name string `json:"name"`
+	Text string `json:"text"`
+}
+
+// Wanted is what the user did in the page that cs has to act on.
+type Wanted struct {
+	Name string `json:"name"`
+	// Move asks for the session to be moved to the web UI, with Force even mid-turn.
+	Move  bool `json:"move"`
+	Force bool `json:"force"`
+	// Seen means the user opened the session in the page.
+	Seen bool `json:"seen"`
+}
+
+// Sync sends the session list and returns the sessions the server holds and what the
+// user asked for since the last call.
+func (c *Client) Sync(ctx context.Context, rows []Row, notices []Notice) ([]Session, []Wanted, error) {
+	var out struct {
+		Sessions []Session `json:"sessions"`
+		Wanted   []Wanted  `json:"wanted"`
+	}
+	if rows == nil {
+		rows = []Row{}
+	}
+	if notices == nil {
+		notices = []Notice{}
+	}
+	err := c.call(ctx, http.MethodPost, "sync", map[string]any{"sessions": rows, "notices": notices}, &out)
+	return out.Sessions, out.Wanted, err
+}
+
 // Sessions lists what the server holds.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	var out struct {

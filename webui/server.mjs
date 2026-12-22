@@ -26,7 +26,6 @@ const same = (a, b) => {
   const [x, y] = [Buffer.from(a ?? ''), Buffer.from(b)]
   return x.length === y.length && timingSafeEqual(x, y)
 }
-const escapeHTML = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
 
 async function readJSON(req) {
   let body = ''
@@ -42,6 +41,11 @@ async function readJSON(req) {
 export class Sessions {
   byName = new Map()
   watchers = new Set()
+  previews = new Map()
+  // What cs last sent: its session list, in its order.
+  rows = []
+  syncedAt = 0
+  wanted = new Map()
   saving = Promise.resolve()
   constructor({ file, claudePath, engine, elsewhere }) { Object.assign(this, { file, claudePath, engine, elsewhere }) }
 
@@ -49,13 +53,14 @@ export class Sessions {
     const session = new Session({ ...spec, claudePath: this.claudePath, engine: this.engine, elsewhere: this.elsewhere })
     let last
     session.listeners.add((e) => {
+      if (['state', 'ask', 'ask_done', 'gone'].includes(e.type)) this.changed()
       if (e.type !== 'state') return
       const now = JSON.stringify([e.state.sessionId, e.state.mode, e.state.status === 'returned'])
       if (now !== last) this.save()
       last = now
     })
     this.byName.set(spec.name, session)
-    for (const w of this.watchers) w(session)
+    this.moved(spec.name)
     return session
   }
 
@@ -89,6 +94,7 @@ export class Sessions {
       env: Object.fromEntries(Object.entries(env ?? {}).filter(([k]) => k.startsWith('CS_'))) })
     try { await session.open() } catch (err) {
       this.byName.delete(name)
+      this.moved(name)
       await this.save()
       throw err
     }
@@ -101,10 +107,85 @@ export class Sessions {
     if (!session) return null
     if (session.state.status === 'starting') await session.opening.catch(() => {})
     if (session.state.status === 'open') await session.release({ force })
-    session.live('gone', {})
     this.byName.delete(name)
+    this.moved(name)
     await this.save()
     return session.state.sessionId
+  }
+
+  tell(event) { for (const w of this.watchers) w.write(event) }
+  moved(name) {
+    for (const w of this.watchers) if (w.name === name) w.follow()
+    this.changed()
+  }
+  csRuns() { return Date.now() - this.syncedAt < 5000 }
+
+  // cs calls this every second with its list; it gets back what the server holds and
+  // what the user asked for in a page.
+  sync({ sessions = [], notices = [] }) {
+    this.rows = sessions
+    this.syncedAt = Date.now()
+    clearTimeout(this.csGone)
+    this.csGone = setTimeout(() => this.changed(), 5100)
+    this.csGone.unref()
+    for (const n of notices) this.tell({ type: 'notice', name: n.name, text: n.text })
+    for (const [name, { session }] of this.previews) {
+      // Paused and resumed, or cleared: a preview follows the conversation cs has now.
+      const row = sessions.find((r) => r.name === name)
+      if (row && row.session_id !== session.state.sessionId) { this.dropPreview(name); this.moved(name) }
+    }
+    for (const w of this.watchers) if (w.name) w.follow()
+    this.changed()
+    const wanted = [...this.wanted].map(([name, w]) => ({ name, ...w }))
+    this.wanted.clear()
+    return { sessions: this.list(), wanted }
+  }
+  want(name, request) { this.wanted.set(name, { ...this.wanted.get(name), ...request }) }
+
+  // The list as pages show it. For sessions held here the server knows best.
+  view() {
+    const rows = this.rows.map(({ session_id, cwd, ...row }) => this.byName.has(row.name) ? { ...row, ...this.here(row.name) } : { ...row, web: false })
+    for (const [name, s] of this.byName) {
+      if (!rows.some((r) => r.name === name)) rows.push({ name, id: name, title: s.state.title ?? '', ...this.here(name) })
+    }
+    return { type: 'sessions', cs: this.csRuns(), rows }
+  }
+  here(name) {
+    const { state: s, asks } = this.byName.get(name)
+    return { web: s.status !== 'returned', state: s.status === 'starting' ? 'working' : s.status !== 'open' ? 'stopped' : asks.size ? 'needs_you' : s.busy ? 'working' : 'idle' }
+  }
+  changed() {
+    if (this.telling) return
+    this.telling = setTimeout(() => {
+      this.telling = null
+      const view = this.view()
+      const json = JSON.stringify(view)
+      if (json !== this.told) this.tell(view)
+      this.told = json
+    }, 30)
+  }
+
+  // The session a page shows: the one held here, else a read-only look at the terminal's.
+  target(name) {
+    const held = this.byName.get(name)
+    if (held) { this.dropPreview(name); return held }
+    const row = this.rows.find((r) => r.name === name)
+    if (!row) return null
+    let p = this.previews.get(name)
+    if (!p) {
+      const session = new Session({ name, title: row.title, cwd: row.cwd, resume: row.session_id })
+      p = { session }
+      this.previews.set(name, p)
+      session.watch().catch((err) => session.emit('error', { text: `Could not read the conversation: ${err.message}` }))
+    }
+    return p.session
+  }
+  dropPreview(name) {
+    this.previews.get(name)?.session.unwatch()
+    this.previews.delete(name)
+  }
+  dropUnseen() {
+    for (const [name, { session }] of this.previews) if (!session.listeners.size) this.dropPreview(name)
   }
 
   list() {
@@ -158,6 +239,7 @@ export function createServer(sessions, token) {
   }
   const control = {
     'GET sessions': () => ({ sessions: sessions.list() }),
+    'POST sync': (b) => sessions.sync(b),
     'POST open': async (b) => { await sessions.open(b); return { path: login(b.name) } },
     'POST release': async (b) => ({ session_id: await sessions.release(b.name, !!b.force) }),
   }
@@ -171,6 +253,7 @@ export function createServer(sessions, token) {
       if (!hosts.includes(req.headers.host)) return reply(403, 'Wrong host')
       const url = new URL(req.url, `http://${req.headers.host}`)
       const cookieName = `cs_webui_${port}`
+      const signIn = `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`
 
       if (url.pathname.startsWith('/ctl/')) {
         if (!same(req.headers.authorization, `Bearer ${token}`)) return reply(403, 'Wrong token')
@@ -183,9 +266,11 @@ export function createServer(sessions, token) {
       const code = url.pathname === '/login' && logins.get(url.searchParams.get('code'))
       if (req.method === 'GET' && (code || url.searchParams.has('token'))) {
         if (!code && !same(url.searchParams.get('token'), token)) return reply(403, 'Wrong token')
+        // A standalone server has one session.
+        const only = code ? code.name : sessions.byName.size === 1 && !sessions.csRuns() ? [...sessions.byName.keys()][0] : ''
         return reply(303, '', {
-          location: code ? `/s/${encodeURIComponent(code.name)}` : '/',
-          'set-cookie': `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`,
+          location: only ? `/s/${encodeURIComponent(only)}` : '/',
+          'set-cookie': signIn,
         })
       }
       const cookie = req.headers.cookie?.split(/;\s*/).find((c) => c.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1)
@@ -195,22 +280,23 @@ export function createServer(sessions, token) {
       const session = sessions.byName.get(name)
       if (req.method === 'POST') {
         if (req.headers.origin !== `http://${req.headers.host}`) return reply(403, 'Wrong origin')
-        if (area !== 'api' || !Object.hasOwn(actions, action ?? '')) return reply(404)
-        if (!session) throw new UserError('This session is back in cs.')
+        if (area !== 'api' || action !== 'move' && !Object.hasOwn(actions, action ?? '')) return reply(404)
         const body = await readJSON(req)
+        if (action === 'move') {
+          // cs does the moving; it asks for this on its next sync.
+          if (session) return json(200, { ok: true })
+          if (!sessions.csRuns()) throw new UserError('cs is not running. Start it to move sessions here.')
+          sessions.want(name, { move: true, force: !!body.force })
+          return json(200, { ok: true })
+        }
+        if (!session) throw new UserError('This session is back in cs.')
         await runOnce(req.headers['x-request-id'], async () => actions[action](session, body))
         return json(200, { ok: true })
       }
       if (req.method !== 'GET') return reply(405)
       if (area === 'api' && action === 'events') return stream(sessions, name, req, res)
-      if (area === 's' && name && !action) {
-        return reply(200, await readFile(path.join(HERE, 'src/index.html')), { 'content-type': 'text/html; charset=utf-8' })
-      }
-      if (url.pathname === '/') {
-        const names = [...sessions.byName.keys()]
-        if (names.length === 1) return reply(303, '', { location: `/s/${encodeURIComponent(names[0])}` })
-        const links = names.map((n) => `<li><a href="/s/${encodeURIComponent(n)}">${escapeHTML(n)}</a></li>`).join('')
-        return reply(200, `<!doctype html><title>Claude Squad</title><link rel="stylesheet" href="/style.css"><main><div class="log">${links ? `<ul>${links}</ul>` : 'No sessions here. In cs, press w on one.'}</div></main>`, { 'content-type': 'text/html; charset=utf-8' })
+      if (url.pathname === '/' || area === 's' && name && !action) {
+        return reply(200, await readFile(path.join(HERE, 'src/index.html')), { 'content-type': 'text/html; charset=utf-8', 'set-cookie': signIn })
       }
       if (!Object.hasOwn(FILES, url.pathname)) return reply(404)
       const [file, type] = FILES[url.pathname]
@@ -231,21 +317,30 @@ function stream(sessions, name, req, res) {
   res.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream' })
   const write = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`)
   let session
-  const follow = (next) => {
-    session?.listeners.delete(write)
-    session = next
-    if (!session) return write({ type: 'gone' })
-    write({ type: 'snapshot', events: session.events, state: session.state, partial: session.partial })
-    session.listeners.add(write)
+  const watcher = {
+    name, write,
+    follow() {
+      const next = sessions.target(name)
+      if (next === session) return
+      session?.listeners.delete(write)
+      session = next
+      if (!session) return write({ type: 'gone' })
+      write({ type: 'snapshot', events: session.events, state: session.state, partial: session.partial })
+      session.listeners.add(write)
+    },
   }
-  const onAdded = (next) => next.spec.name === name && follow(next)
-  follow(sessions.byName.get(name))
-  sessions.watchers.add(onAdded)
+  sessions.watchers.add(watcher)
+  write(sessions.view())
+  if (name) {
+    watcher.follow()
+    sessions.want(name, { seen: true })
+  }
   const ping = setInterval(() => write({ type: 'ping' }), 10_000)
   req.on('close', () => {
     clearInterval(ping)
-    sessions.watchers.delete(onAdded)
+    sessions.watchers.delete(watcher)
     session?.listeners.delete(write)
+    sessions.dropUnseen()
   })
 }
 

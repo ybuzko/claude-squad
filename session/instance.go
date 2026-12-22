@@ -924,23 +924,8 @@ func (i *Instance) CloseTmux() error {
 	return i.tmuxSession.Close()
 }
 
-// Resume recreates the worktree and restarts the tmux session
-func (i *Instance) Resume() error {
-	if !i.started {
-		return fmt.Errorf("cannot resume instance that has not been started")
-	}
-	if i.Status != Paused {
-		return fmt.Errorf("can only resume paused instances")
-	}
-
-	// Check if branch is checked out
-	if checked, err := i.gitWorktree.IsBranchCheckedOut(); err != nil {
-		log.ErrorLog.Print(err)
-		return fmt.Errorf("failed to check if branch is checked out: %w", err)
-	} else if checked {
-		return fmt.Errorf("cannot resume: branch is checked out, please switch to a different branch")
-	}
-
+// prepareWorktree puts a paused session's worktree back on disk, unless it is there.
+func (i *Instance) prepareWorktree() error {
 	// Setup git worktree. Setup removes and re-adds the worktree from the branch, which
 	// throws away anything uncommitted in it. After a normal Pause the directory is gone
 	// and that is exactly what we want; but an instance paused because its tmux session
@@ -958,6 +943,29 @@ func (i *Instance) Resume() error {
 			log.ErrorLog.Print(err)
 			return err
 		}
+	}
+	return nil
+}
+
+// Resume recreates the worktree and restarts the tmux session
+func (i *Instance) Resume() error {
+	if !i.started {
+		return fmt.Errorf("cannot resume instance that has not been started")
+	}
+	if i.Status != Paused {
+		return fmt.Errorf("can only resume paused instances")
+	}
+
+	// Check if branch is checked out
+	if checked, err := i.gitWorktree.IsBranchCheckedOut(); err != nil {
+		log.ErrorLog.Print(err)
+		return fmt.Errorf("failed to check if branch is checked out: %w", err)
+	} else if checked {
+		return fmt.Errorf("cannot resume: branch is checked out, please switch to a different branch")
+	}
+
+	if err := i.prepareWorktree(); err != nil {
+		return err
 	}
 
 	// A fresh tmux session should continue the Claude Code conversation rather than

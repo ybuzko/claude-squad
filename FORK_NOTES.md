@@ -378,7 +378,13 @@ ticket's session (`app/reviews.go`, `github/search.go`). Needs Linear mode, `rep
 `webclient/`). The conversation and the worktree, uncommitted work included, stay the same;
 only the process running Claude changes, and only one ever has the conversation open.
 
-- **Out:** starts the server if none runs (`node server.mjs`, detached, so it outlives cs;
+- **The page** lists the active sessions on the left, in cs's order and with its states. cs
+  sends the list every second (`/ctl/sync`) and gets back what was asked for in the page.
+  Opening a session that runs in the terminal shows it read-only, live, from Claude Code's
+  transcript file (`webui/transcript.mjs`, the last 8 MB); that also clears its news mark.
+  "Continue here" moves it, as `w` does, without a new browser window; a paused session
+  gets its worktree back first. Alt+Up/Down switch sessions.
+- **Out:** starts the server if none runs (cs also does at startup; `node server.mjs`, detached, so it outlives cs;
   log in `~/.claude-squad/logs/webui.log`), ends the tmux session, waits for Claude to
   exit, has the server resume the conversation and opens the browser. Asks first mid-turn;
   refuses with unsent text in the input box. If the web side fails to start, the session

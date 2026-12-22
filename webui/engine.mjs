@@ -1,6 +1,6 @@
 // The only file that knows about the Agent SDK. session.mjs uses start(), and what it
 // returns: send, note, interrupt, setMode, close. A tmux-backed engine could replace it.
-import { query, getSessionMessages } from '@anthropic-ai/claude-agent-sdk'
+import { query } from '@anthropic-ai/claude-agent-sdk'
 
 // An API key in the environment would move billing from the plan to API rates. The rest
 // is state of a parent Claude Code or cs session that must not leak into this one.
@@ -88,5 +88,3 @@ export async function start({ cwd, claudePath, model, mode, resume, append, env,
     close,
   }
 }
-
-export const history = (sessionId, cwd) => getSessionMessages(sessionId, { dir: cwd, includeSystemMessages: true })

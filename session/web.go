@@ -25,12 +25,16 @@ const (
 )
 
 // CloseForWeb ends the tmux session, leaving the worktree alone, and waits until Claude
-// has let go of the conversation.
+// has let go of the conversation. A paused session gets its worktree back.
 func (i *Instance) CloseForWeb() error {
-	if !i.HasWorktree() {
-		return fmt.Errorf("%s has no worktree; resume it first", i.Title)
+	if i.gitWorktree == nil {
+		return fmt.Errorf("%s has not been started", i.Title)
 	}
-	if i.Status != Paused {
+	if i.Status == Paused {
+		if err := i.prepareWorktree(); err != nil {
+			return err
+		}
+	} else {
 		// Text typed but not sent would be lost. An unreadable box does not block.
 		if hs, err := status.Read(i.StatusKey()); err == nil && hs != nil && hs.AcceptsPrompt() {
 			if empty, err := i.InputBoxEmpty(); err == nil && !empty {

@@ -13,6 +13,7 @@ import (
 	"claude-squad/termio"
 	"claude-squad/ui"
 	"claude-squad/ui/overlay"
+	"claude-squad/webclient"
 	"context"
 	"fmt"
 	"os"
@@ -126,6 +127,10 @@ type home struct {
 	web *webUI
 	// webPollErr is the last error of the web UI poll, logged once.
 	webPollErr string
+	// webNotices wait for the next sync with the web UI server. webStarted is set once cs
+	// has made sure that server runs.
+	webNotices []webclient.Notice
+	webStarted bool
 	// focusRequest is where a clicked notification names its session; see focus.go.
 	focusRequest string
 
@@ -489,6 +494,8 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleResumeDone(msg)
 	case webOpenedMsg:
 		return m, m.handleWebOpened(msg)
+	case webBrowserMsg:
+		return m, m.handleWebBrowser(msg)
 	case webReturnedMsg:
 		return m, m.handleWebReturned(msg)
 	case webPollTickMsg:

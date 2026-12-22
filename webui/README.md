@@ -11,6 +11,8 @@ defaults to 7433), restart cs and press `w` on a session. See "Web UI" in FORK_N
 Without cs: `node server.mjs --cwd <dir> [--resume <id>] [--model <m>] [--port <n>]`, then
 open the link it prints. Tests: `npm test`.
 
+- **Session list:** the sessions of cs. One that runs in the terminal is shown read-only
+  and live until you press "Continue here".
 - **Approvals** wait on the server, so they survive a page reload. "Allow for this
   session" writes nothing to a settings file.
 - **`!cmd`** runs in the worktree at once; Claude gets the output with your next message.

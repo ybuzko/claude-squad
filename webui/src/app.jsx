@@ -10,18 +10,22 @@ DOMPurify.addHook('afterSanitizeAttributes', (n) => {
 })
 const toHTML = (tokens) => DOMPurify.sanitize(marked.parser(tokens), { FORBID_TAGS: ['style', 'form', 'input', 'button'] })
 
-const NAME = location.pathname.split('/')[2] ?? ''
+// The session on screen, from the address.
+const nameInURL = () => decodeURIComponent(location.pathname.split('/')[2] ?? '')
+let name = nameInURL()
+const apiPath = (action) => `/api/${encodeURIComponent(name)}/${action}`
 
 let showError = () => {}
 // The Windows-to-WSL localhost relay sometimes drops or hangs a connection, so a request
 // is retried. The server runs each request id once, however many times it arrives.
 async function post(action, body = {}) {
   const id = crypto.randomUUID()
+  const url = apiPath(action)
   for (let attempt = 0; attempt < 6; attempt++) {
     if (attempt) await new Promise((r) => setTimeout(r, 150 * attempt))
     let res, text
     try {
-      res = await fetch(`/api/${NAME}/${action}`, { method: 'POST', body: JSON.stringify(body), headers: { 'x-request-id': id }, signal: AbortSignal.timeout(2500) })
+      res = await fetch(url, { method: 'POST', body: JSON.stringify(body), headers: { 'x-request-id': id }, signal: AbortSignal.timeout(2500) })
       text = await res.text()
     } catch { continue }
     if (res.ok) return true
@@ -36,6 +40,8 @@ async function post(action, body = {}) {
 // ---- connection: events are applied at once, drawn at most once per frame
 
 let view = emptyView(), state = {}, partial = '', online = false
+let list = { cs: false, rows: [] }
+let source, timer
 let redraw = () => {}, queued = false
 const draw = () => {
   if (queued) return
@@ -43,19 +49,22 @@ const draw = () => {
   const run = () => { if (queued) { queued = false; redraw() } }
   document.hidden ? setTimeout(run, 200) : requestAnimationFrame(run)
 }
+function disconnect() { clearTimeout(timer); source?.close() }
 function connect() {
-  const es = new EventSource(`/api/${NAME}/events`)
-  let timer
-  const again = (ms) => { clearTimeout(timer); timer = setTimeout(() => { es.close(); online = false; draw(); connect() }, ms) }
+  disconnect()
+  const es = source = new EventSource(apiPath('events'))
+  const again = (ms) => { clearTimeout(timer); timer = setTimeout(() => { online = false; draw(); connect() }, ms) }
   again(5000)
   es.onmessage = ({ data }) => {
     again(25_000) // the server pings every 10s, so silence means a dead connection
     const e = JSON.parse(data)
     if (e.type === 'ping') return
+    if (e.type === 'sessions') { list = e; if (!name) online = true; return draw() }
+    if (e.type === 'notice') { if (e.name === name) { moving = 0; showError(e.text) } return draw() }
     if (e.type === 'snapshot') {
       view = emptyView(); state = e.state; partial = e.partial; online = true
       for (const x of e.events) apply(view, x)
-    } else if (e.type === 'gone') { state = { ...state, name: state.name ?? decodeURIComponent(NAME), status: 'gone', busy: false }; online = true; partial = '' }
+    } else if (e.type === 'gone') { view = emptyView(); state = { status: 'gone' }; online = true; partial = '' }
     else if (e.type === 'restart') { view = emptyView(); partial = '' }
     else if (e.type === 'state') { state = e.state; if (!state.busy) partial = '' }
     else if (e.type === 'delta') partial += e.text
@@ -66,6 +75,35 @@ function connect() {
     online = false; draw(); again(500)
   }
 }
+
+// Switches the page to another session without a reload.
+const shown = new Set() // told about each switch
+function go(next, push = true) {
+  if (next === name) return
+  name = next
+  if (push) history.pushState(null, '', next ? `/s/${encodeURIComponent(next)}` : '/')
+  view = emptyView(); state = {}; partial = ''; moving = 0
+  showError('')
+  for (const f of shown) f()
+  connect()
+  draw()
+}
+addEventListener('popstate', () => go(nameInURL(), false))
+
+// A browser allows six connections to one host, and every tab keeps one open. So a tab
+// in the background lets go of its own when another one opens or comes forward.
+const tabs = new BroadcastChannel('cs-webui')
+let asleep = false
+tabs.onmessage = () => { if (document.hidden && !asleep) { asleep = true; disconnect() } }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return
+  tabs.postMessage('here')
+  if (asleep) { asleep = false; connect() }
+})
+tabs.postMessage('here')
+
+// When the user asked cs to move this session here; cleared once it has or has failed.
+let moving = 0
 
 // ---- rows
 
@@ -198,8 +236,10 @@ const Row = memo(({ item }) => {
 
 // ---- composer
 
-function Composer({ busy, open, commands }) {
-  const [text, setText] = useState('')
+const drafts = new Map()
+function Composer({ name, busy, open, commands }) {
+  const [text, setText] = useState(drafts.get(name) ?? '')
+  useEffect(() => { drafts.set(name, text) }, [text])
   const [sel, setSel] = useState(0)
   const box = useRef()
   const shell = text.startsWith('!')
@@ -243,19 +283,81 @@ function Composer({ busy, open, commands }) {
   </div>
 }
 
+// ---- session list
+
+const STATES = { working: 'Working', needs_you: 'Needs you', idle: 'Idle', paused: 'Paused', done: 'Done', stopped: 'Not running' }
+const due = (d) => {
+  const [y, m, day] = d.split('-').map(Number)
+  return `due ${m}/${day}${y === new Date().getFullYear() ? '' : `/${y % 100}`}`
+}
+
+const SessionRow = memo(({ row, on }) => <a class={`sess ${row.state} ${on ? 'on' : ''}`} href={`/s/${encodeURIComponent(row.name)}`} aria-current={on ? 'page' : undefined} title={row.title}
+  onClick={(e) => { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); go(row.name) }}>
+  <i class="state" title={STATES[row.state]} aria-label={STATES[row.state]} />
+  <span class="line"><b class="clip">{row.id}</b>
+    <span class={`dim clip ${/blocked/i.test(row.ticket_state) ? 'blocked' : ''}`}>{row.ticket_state}{row.due && ` (${due(row.due)})`}</span>
+    <span class="grow" />{row.news && <span class="news" title="News since you last opened it">new</span>}{row.web && <span class="tag">web</span>}</span>
+  <span class="line dim"><span class="clip">{row.review_pr ? `review #${row.review_pr}: ` : ''}{row.title}</span></span>
+</a>, (a, b) => a.on === b.on && JSON.stringify(a.row) === JSON.stringify(b.row))
+
+// In the order cs has them, held still while the mouse is on the list so that a row does
+// not move away from under a click.
+let order = [], hovering = false
+function ordered() {
+  if (!hovering) order = list.rows.map((r) => r.name)
+  const at = new Map(order.map((n, i) => [n, i]))
+  return [...list.rows].sort((a, b) => (at.get(a.name) ?? 1e9) - (at.get(b.name) ?? 1e9))
+}
+
+function Sidebar({ visible, onPick }) {
+  const [filter, setFilter] = useState('')
+  const nav = useRef()
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean)
+  const rows = ordered().filter((r) => { const text = `${r.id} ${r.title} ${r.ticket_state ?? ''} ${STATES[r.state]}`.toLowerCase(); return words.every((w) => text.includes(w)) })
+  const count = (s) => list.rows.filter((r) => r.state === s).length
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!e.altKey || !['ArrowDown', 'ArrowUp'].includes(e.key)) return
+      e.preventDefault()
+      const links = [...nav.current.querySelectorAll('.sess')]
+      const i = links.findIndex((l) => l.classList.contains('on'))
+      links[i < 0 ? 0 : i + (e.key === 'ArrowDown' ? 1 : -1)]?.click()
+    }
+    const onShown = () => { onPick(); requestAnimationFrame(() => nav.current.querySelector('.on')?.scrollIntoView({ block: 'nearest' })) }
+    addEventListener('keydown', onKey)
+    shown.add(onShown)
+    return () => { removeEventListener('keydown', onKey); shown.delete(onShown) }
+  }, [])
+  return <aside class={visible ? 'visible' : ''}>
+    <div class="side-top">
+      <div class="counts"><b>Sessions</b> <span class="grow" />{count('needs_you') > 0 && <span class="badge wait">{count('needs_you')} need{count('needs_you') === 1 ? 's' : ''} you</span>}{count('working') > 0 && <span class="badge busy">{count('working')} working</span>}</div>
+      <input type="search" placeholder="Filter" aria-label="Filter sessions" value={filter} onInput={(e) => setFilter(e.currentTarget.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && rows[0]) { go(rows[0].name); setFilter('') } if (e.key === 'Escape') { e.stopPropagation(); setFilter('') } }} />
+      {online && !list.cs && <div class="dim">cs is not running, so this list may be out of date.</div>}
+    </div>
+    <nav ref={nav} aria-label="Sessions" onMouseEnter={() => { hovering = true }} onMouseLeave={() => { hovering = false; draw() }}>
+      {rows.map((r) => <SessionRow key={r.name} row={r} on={r.name === name} />)}
+      {!rows.length && <p class="dim">{list.rows.length ? 'No session matches.' : online ? 'No sessions.' : 'Connecting…'}</p>}
+    </nav>
+  </aside>
+}
+
 // ---- page
 
-const STATUS = { starting: 'Starting', released: 'Stopped', failed: 'Stopped', returned: 'In cs', gone: 'In cs' }
+const STATUS = { starting: 'Starting', released: 'Stopped', failed: 'Stopped', returned: 'In cs' }
 const MODES = { default: 'Ask before acting', acceptEdits: 'Accept file edits', plan: 'Plan only', auto: 'Auto' }
 
 function App() {
   const [, tick] = useState(0)
   const [error, setError] = useState('')
+  const [side, setSide] = useState(false)
   const scroller = useRef()
   const follow = useRef(true)
   useEffect(() => {
     redraw = () => tick((n) => n + 1)
     showError = setError
+    const onShown = () => { follow.current = true }
+    shown.add(onShown)
     connect()
     const onKey = (e) => {
       if (e.key === 'Escape' && state.busy) return post('interrupt')
@@ -271,14 +373,17 @@ function App() {
     addEventListener('pointerup', release)
     addEventListener('pointercancel', release)
     return () => {
+      shown.delete(onShown)
       removeEventListener('keydown', onKey)
       removeEventListener('pointerup', release)
       removeEventListener('pointercancel', release)
     }
   }, [])
   const waiting = view.items.filter((i) => i.kind === 'ask' && !i.outcome).length
-  const label = state.name ?? ''
-  useEffect(() => { document.title = `${waiting ? `(${waiting}) ` : ''}${label || 'Claude Squad'}` }, [waiting, label])
+  const row = list.rows.find((r) => r.name === name)
+  const label = row?.id ?? name
+  const needYou = Math.max(waiting, list.rows.filter((r) => r.state === 'needs_you').length)
+  useEffect(() => { document.title = `${needYou ? `(${needYou}) ` : ''}${label || 'Claude Squad'}` }, [needYou, label])
   // Follow new output only from the bottom, and never while text is selected.
   // Rows get their real height only once drawn, so this also runs when the log resizes.
   const toBottom = () => {
@@ -300,37 +405,57 @@ function App() {
     lastTop.current = s.scrollTop
   }
   const open = online && state.status === 'open'
+  // Running in the terminal: the page only shows it, and cs knows what it is doing.
+  const watching = ['loading', 'terminal', 'returned'].includes(state.status)
+  const midTurn = ['working', 'needs_you'].includes(row?.state)
+  const busy = watching ? row?.state === 'working' : state.busy
+  if (moving && (open || Date.now() - moving > 60_000)) moving = 0
+  const badge = !online ? ['Connecting', ''] : watching && row ? [row.moving || moving ? 'Moving' : STATES[row.state], row.state === 'needs_you' ? 'wait' : busy ? 'busy' : '']
+    : waiting ? ['Needs you', 'wait'] : state.status !== 'open' ? [STATUS[state.status] ?? '', ''] : busy ? [state.activity === 'compacting' ? 'Compacting' : 'Working', 'busy'] : ['Idle', '']
+  const moveHere = async () => {
+    setError(''); moving = Date.now(); draw()
+    if (!await post('move', { force: midTurn })) { moving = 0; draw() }
+  }
   // The link cs registers for its notifications: it brings the cs window forward with
   // this session selected. It must be opened straight from the click.
   const backToCS = () => {
-    location.href = `cs-focus:${encodeURIComponent(label)}`
+    location.href = `cs-focus:${encodeURIComponent(name)}`
     if (open) post('hand_back')
   }
   return <>
+    <Sidebar visible={side} onPick={() => setSide(false)} />
+    <div class="page">
     <header class="top">
-      <b title={state.cwd}>{label}</b>{state.title && <span class="clip">{state.title}</span>}
-      <span class={`badge ${waiting ? 'wait' : state.busy ? 'busy' : ''}`}>{!online ? 'Disconnected' : waiting ? 'Needs you' : state.status !== 'open' ? STATUS[state.status] ?? state.status : state.busy ? state.activity === 'compacting' ? 'Compacting' : 'Working' : 'Idle'}</span>
-      <span class="dim">{state.model} {state.plan && `· ${state.plan}`}</span>
+      <button class="side-toggle" aria-expanded={side} onClick={() => setSide(!side)}>Sessions</button>
+      {row?.ticket_url ? <a class="id" href={row.ticket_url} target="_blank" rel="noopener noreferrer" title="Open in Linear">{label}</a> : <b title={state.cwd}>{label}</b>}
+      {(row?.title || state.title) && <span class="clip">{row?.title || state.title}</span>}
+      {name && badge[0] && <span class={`badge ${badge[1]}`}>{badge[0]}</span>}
+      <span class="dim plan">{state.model} {state.plan && `· ${state.plan}`}</span>
       <span class="grow" />
-      <select aria-label="Permission mode" value={state.mode} disabled={!open} onChange={(e) => post('mode', { mode: e.currentTarget.value })}>
+      {open && <select aria-label="Permission mode" value={state.mode} onChange={(e) => post('mode', { mode: e.currentTarget.value })}>
         {Object.entries(MODES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-      </select>
+      </select>}
       {state.fromCS && open && <button disabled={state.busy} title={state.busy ? 'Claude is working. Stop it or wait first.' : 'Continue this session in the cs terminal'} onClick={backToCS}>Back to cs</button>}
     </header>
     <main ref={scroller} onScroll={onScroll} onPointerDown={(e) => { pointer.down = e.button === 0 }}>
       <div class="log">
         {(partial ? [...view.items, { key: liveKey(view), kind: 'text', text: partial }] : view.items).map((item) => <Row key={item.key} item={item} />)}
-        {state.busy && !partial && !waiting && <div class="thinking" aria-label="Claude is working"><i /><i /><i /></div>}
+        {!name && <p class="dim">Pick a session on the left.</p>}
+        {name && state.status === 'gone' && <p class="dim">{list.cs ? 'There is no such session in cs. It may be archived.' : 'Waiting for cs.'}</p>}
+        {name && (!state.status || state.status === 'loading') && <p class="dim">Loading the conversation…</p>}
+        {busy && state.status !== 'loading' && !partial && !waiting && <div class="thinking" aria-label="Claude is working"><i /><i /><i /></div>}
       </div>
     </main>
     <footer>
       {error && <div class="banner error" role="alert">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
       {['released', 'failed'].includes(state.status) && <div class="banner"><div>Claude is not running for this session.</div>
         <button class="primary" onClick={() => { setError(''); post('start') }}>Start it again</button></div>}
-      {['returned', 'gone'].includes(state.status) && <div class="banner"><div>This session continues in cs. Press <kbd>w</kbd> there to bring it back here.</div>
-        <button onClick={backToCS}>Show it in cs</button></div>}
-      <Composer busy={open && state.busy} open={open} commands={state.commands ?? []} />
+      {watching && row && <div class="banner"><div>{moving || row.moving ? 'Moving…' : row.state === 'needs_you' ? 'Claude is waiting for you in the cs terminal. Continuing here drops that prompt, and Claude has to ask again.' : row.state === 'working' ? 'Claude is working in the cs terminal. Continuing here stops this turn.' : row.state === 'paused' ? 'This session is paused.' : 'This session runs in the cs terminal.'}</div>
+        <button onClick={backToCS}>Show in cs</button>
+        <button class={midTurn ? 'danger' : 'primary'} disabled={!!moving || row.moving || !list.cs} onClick={moveHere}>{midTurn ? 'Stop and continue here' : 'Continue here'}</button></div>}
+      {name && !watching && state.status !== 'gone' && <Composer key={name} name={name} busy={open && state.busy} open={open} commands={state.commands ?? []} />}
     </footer>
+    </div>
   </>
 }
 

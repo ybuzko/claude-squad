@@ -1,3 +1,4 @@
+import { appendFileSync, mkdirSync as mkdirs, writeFileSync as writeFile } from 'node:fs'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
@@ -5,6 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { billingProblem, planEnv } from './engine.mjs'
+import { Transcript } from './transcript.mjs'
 import { createServer, Sessions } from './server.mjs'
 import { openElsewhere, Session } from './session.mjs'
 
@@ -17,7 +19,6 @@ async function setup() {
   const sent = []
   let hooks
   const engine = {
-    history: async () => [],
     start: async (o) => {
       hooks = o
       return { plan: 'Team', commands: [], send: (t) => sent.push(t), note: (t) => { sent.push(`note:${t}`); o.onMessage({ type: 'result', subtype: 'success' }) },
@@ -183,7 +184,7 @@ test('cs hands a session over and takes it back', async (t) => {
   const file = path.join(mkdtempSync(path.join(tmpdir(), 'cs-webui-')), 's.json')
   const started = []
   let current
-  const engine = { history: async () => [], start: async (o) => {
+  const engine = { start: async (o) => {
     current = o
     started.push(o)
     return { plan: 'Team', commands: [], send: () => {}, note: () => {}, interrupt: async () => {}, setMode: async () => {}, close: () => o.onClosed({ expected: true }) }
@@ -242,4 +243,95 @@ test('cs hands a session over and takes it back', async (t) => {
   await make().load()
   assert.equal(started.length, n)
   assert.equal((await ctl('POST', 'release', { name: 'TSA-1' })).session_id, 'c1')
+})
+
+// A fake ~/.claude with one conversation; returns its file.
+function conversation(t, id, lines) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cs-webui-'))
+  const before = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = dir
+  t.after(() => { if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = before })
+  mkdirs(path.join(dir, 'projects/p'), { recursive: true })
+  const file = path.join(dir, 'projects/p', `${id}.jsonl`)
+  writeFile(file, lines.map((l) => JSON.stringify(l) + '\n').join(''))
+  return file
+}
+const line = (type, uuid, parentUuid, content, more) => ({ type, uuid, parentUuid, message: { content }, ...more })
+const texts = (ms) => ms.map((m) => typeof m.message?.content === 'string' ? m.message.content : m.subtype ?? m.message.content[0].type)
+
+test('a transcript goes back past compaction, without what was rewound', async (t) => {
+  const file = conversation(t, 'c1', [
+    line('user', 'a', null, 'first'),
+    line('assistant', 'b', 'a', 'answer'),
+    line('user', 'x', 'b', 'rewound'),
+    line('assistant', 'y', 'x', 'rewound answer'),
+    { type: 'system', subtype: 'compact_boundary', uuid: 'c', parentUuid: null, logicalParentUuid: 'b' },
+    line('user', 'd', 'c', 'summary', { isCompactSummary: true }),
+    line('user', 'm', 'd', 'meta', { isMeta: true }),
+    { type: 'assistant', uuid: 'n', parentUuid: 'm', message: { model: '<synthetic>', content: [{ type: 'text', text: 'No response requested.' }] } },
+    line('assistant', 'e', 'm', [{ type: 'tool_use', id: '1' }]),
+    line('assistant', 'f', 'e', [{ type: 'tool_use', id: '2' }]),
+    line('user', 'g', 'e', [{ type: 'tool_result', tool_use_id: '1' }]),
+    line('user', 'h', 'f', [{ type: 'tool_result', tool_use_id: '2' }]),
+    { type: 'attachment', uuid: 'q', parentUuid: 'h', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'typed meanwhile' } },
+    line('assistant', 'i', 'q', 'last é'),
+  ])
+  const tr = new Transcript('c1')
+  assert.deepEqual(texts(await tr.read()), ['first', 'answer', 'compact_boundary', 'tool_use', 'tool_use', 'tool_result', 'tool_result', 'typed meanwhile', 'last é'])
+  assert.deepEqual(await tr.read(), [])
+  // Written in two halves, split inside a character.
+  const more = Buffer.from(JSON.stringify(line('user', 'j', 'i', 'naïve')) + '\n')
+  const cut = more.indexOf(0xc3) + 1
+  appendFileSync(file, more.subarray(0, cut))
+  assert.deepEqual(await tr.read(), [])
+  appendFileSync(file, more.subarray(cut))
+  assert.deepEqual(texts(await tr.read()), ['naïve'])
+
+  const end = new Transcript('c1', 400)
+  const last = texts(await end.read())
+  assert.ok(end.cut && last.length < 5 && last.at(-1) === 'naïve')
+  assert.deepEqual(await new Transcript('../c1').read(), [])
+})
+
+test('the page lists the sessions of cs, follows one in the terminal, and asks to move it', async (t) => {
+  const file = conversation(t, 'c1', [line('user', 'a', null, 'hello there')])
+  const engine = { start: async (o) => ({ plan: 'Team', commands: [], close: () => o.onClosed({ expected: true }) }) }
+  const sessions = new Sessions({ file: null, engine, elsewhere: async () => null })
+  const server = createServer(sessions, 'tok')
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { port } = server.address()
+  const base = `http://127.0.0.1:${port}`
+  const headers = { origin: base, cookie: `cs_webui_${port}=tok` }
+  const ctl = async (action, body) => (await fetch(`${base}/ctl/${action}`, { method: 'POST', headers: { authorization: 'Bearer tok' }, body: JSON.stringify(body) })).json()
+  const row = { name: 'TSA-1', id: 'TSA-1', title: 'T', state: 'idle', session_id: 'c1', cwd: tmpdir() }
+
+  assert.equal((await fetch(`${base}/api/TSA-1/move`, { method: 'POST', headers })).status, 400, 'cs is not running')
+  const tab = await fetch(`${base}/api/TSA-1/events`, { headers })
+  const reader = tab.body.pipeThrough(new TextDecoderStream()).getReader()
+  let got = ''
+  const see = async (what) => { while (!got.includes(what)) got += (await reader.read()).value; got = got.slice(got.indexOf(what) + what.length) }
+  await see('"type":"gone"')
+
+  assert.deepEqual((await ctl('sync', { sessions: [row, { ...row, name: 'other', session_id: 'c9' }] })).wanted, [{ name: 'TSA-1', seen: true }])
+  await see('hello there')
+  await see('"type":"sessions","cs":true')
+  assert.doesNotMatch(JSON.stringify(sessions.view()), /session_id|cwd/)
+  appendFileSync(file, JSON.stringify(line('assistant', 'b', 'a', [{ type: 'text', text: 'from the terminal' }])) + '\n')
+  await see('from the terminal')
+
+  assert.equal((await fetch(`${base}/api/TSA-1/send`, { method: 'POST', headers, body: '{"text":"x"}' })).status, 400, 'read-only')
+  await fetch(`${base}/api/TSA-1/move`, { method: 'POST', headers, body: '{"force":true}' })
+  assert.deepEqual((await ctl('sync', { sessions: [row], notices: [{ name: 'TSA-1', text: 'cannot now' }] })).wanted, [{ name: 'TSA-1', move: true, force: true }])
+  await see('cannot now')
+  assert.deepEqual((await ctl('sync', { sessions: [row] })).wanted, [], 'asked once')
+
+  await ctl('open', { name: 'TSA-1', cwd: tmpdir(), session_id: 'c1' })
+  await see('"status":"open"')
+  assert.equal(sessions.previews.size, 0)
+  assert.deepEqual([sessions.view().rows[0].web, sessions.view().rows[0].state], [true, 'idle'])
+  await ctl('release', { name: 'TSA-1' })
+  await see('"status":"terminal"')
+  await reader.cancel()
+  await until(() => sessions.previews.size === 0)
 })
