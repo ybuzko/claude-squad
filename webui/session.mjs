@@ -2,10 +2,12 @@
 // small events that the page replays. The page holds no state the server does not have.
 import { randomUUID } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import path from 'node:path'
 import * as sdkEngine from './engine.mjs'
 import { runShell, shellNote } from './shell.mjs'
 
-export const MODES = ['default', 'acceptEdits', 'plan']
+export const MODES = ['default', 'acceptEdits', 'plan', 'auto']
 
 export class UserError extends Error {}
 
@@ -15,14 +17,29 @@ const textOf = (content) => typeof content === 'string' ? content
 
 const tag = (s, name) => s.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1]
 
-// Finds a terminal that already has this conversation open: two writers lose messages.
-export async function openElsewhere(sessionId) {
+// Finds a running Claude that already has this conversation open: two writers lose
+// messages. Claude Code keeps sessions/<pid>.json for each of its processes. The command
+// line is a fallback; on its own it misses conversations started without --resume.
+export async function openElsewhere(sessionId, dir = path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(homedir(), '.claude'), 'sessions')) {
+  for (const file of await readdir(dir).catch(() => [])) {
+    if (!/^\d+\.json$/.test(file)) continue
+    try {
+      const s = JSON.parse(await readFile(path.join(dir, file), 'utf8'))
+      if (s.sessionId === sessionId && await isRunning(s)) return s.pid
+    } catch { /* gone or half written */ }
+  }
   for (const pid of await readdir('/proc').catch(() => [])) {
     if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue
     const args = (await readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => '')).split('\0')
     if (/(^|\/)(claude|node)$/.test(args[0]) && args.includes(sessionId)) return Number(pid)
   }
   return null
+}
+
+// The start time tells a live process from a new one that reuses its pid.
+async function isRunning({ pid, procStart }) {
+  const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => null)
+  return !!stat && (!procStart || stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] === procStart)
 }
 
 export class Session {
@@ -56,7 +73,7 @@ export class Session {
     try {
       if (this.state.sessionId) {
         const pid = await this.elsewhere(this.state.sessionId)
-        if (pid) throw new UserError(`This conversation is still open in a terminal (pid ${pid}). Exit it first.`)
+        if (pid) throw new UserError(`This conversation is still open in another Claude (pid ${pid}). Exit it first.`)
         await this.loadHistory()
       }
       this.handle = await this.engine.start({

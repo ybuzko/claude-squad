@@ -227,7 +227,7 @@ function Composer({ busy, open, commands }) {
 
 // ---- page
 
-const MODES = { default: 'Ask before acting', acceptEdits: 'Accept file edits', plan: 'Plan only' }
+const MODES = { default: 'Ask before acting', acceptEdits: 'Accept file edits', plan: 'Plan only', auto: 'Auto' }
 
 function App() {
   const [, tick] = useState(0)

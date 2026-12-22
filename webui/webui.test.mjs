@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
 import { billingProblem, planEnv } from './engine.mjs'
 import { createServer } from './server.mjs'
-import { Session } from './session.mjs'
+import { openElsewhere, Session } from './session.mjs'
 
 const until = async (fn) => {
   for (let i = 0; i < 300; i++) { const v = fn(); if (v) return v; await new Promise((r) => setTimeout(r, 10)) }
@@ -131,6 +133,18 @@ test('a conversation open in a terminal cannot be taken back', async () => {
   session.elsewhere = async () => 42
   await assert.rejects(session.open(), /pid 42/)
   assert.throws(() => session.send('x'), /not running here/)
+})
+
+test('finds a running Claude by its session file, not a dead or reused pid', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cs-webui-'))
+  const { pid } = process
+  const procStart = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' ')[19]
+  const write = (s) => writeFileSync(path.join(dir, `${pid}.json`), JSON.stringify({ pid, sessionId: 'conv-1', ...s }))
+  write({ procStart })
+  assert.equal(await openElsewhere('conv-1', dir), pid)
+  assert.equal(await openElsewhere('conv-2', dir), null)
+  write({ procStart: '1' })
+  assert.equal(await openElsewhere('conv-1', dir), null)
 })
 
 test('server rejects wrong host, origin and token', async (t) => {
