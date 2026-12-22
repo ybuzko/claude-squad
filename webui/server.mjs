@@ -1,8 +1,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { realpathSync, statSync } from 'node:fs'
 import http from 'node:http'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { Session, UserError } from './session.mjs'
@@ -49,10 +50,24 @@ const actions = {
   },
 }
 
+// Runs each request id once: a retry whose first try did arrive gets the same outcome.
+function once() {
+  const seen = new Map()
+  return (id, run) => {
+    if (!id) return run()
+    if (!seen.has(id)) {
+      seen.set(id, run())
+      if (seen.size > 500) seen.delete(seen.keys().next().value)
+    }
+    return seen.get(id)
+  }
+}
+
 // This port can run shell commands, and any website can send requests to localhost.
 // Every request therefore needs the right Host (DNS rebinding) and the token, and every
 // write needs our own Origin (cross-site requests).
 export function createServer(session, token) {
+  const runOnce = once()
   const server = http.createServer(async (req, res) => {
     const reply = (code, body = '', headers = {}) => res.writeHead(code, { ...HEADERS, ...headers }).end(body)
     const json = (code, body) => reply(code, JSON.stringify(body), { 'content-type': 'application/json' })
@@ -74,7 +89,8 @@ export function createServer(session, token) {
         if (req.headers.origin !== `http://${req.headers.host}`) return reply(403, 'Wrong origin')
         const name = url.pathname.replace('/api/', '')
         if (!Object.hasOwn(actions, name)) return reply(404)
-        await actions[name](session, await readJSON(req))
+        const body = await readJSON(req)
+        await runOnce(req.headers['x-request-id'], async () => actions[name](session, body))
         return json(200, { ok: true })
       }
       if (req.method !== 'GET') return reply(405)
@@ -87,6 +103,8 @@ export function createServer(session, token) {
       if (!res.headersSent) json(err instanceof UserError ? 400 : 500, { error: err.message })
     }
   })
+  // Fewer new connections through the WSL relay, and none closed just as one is reused.
+  server.keepAliveTimeout = 10 * 60_000
   return server
 }
 
@@ -96,8 +114,17 @@ function stream(session, req, res) {
   const write = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`)
   write({ type: 'snapshot', events: session.events, state: session.state, partial: session.partial })
   session.listeners.add(write)
-  const ping = setInterval(() => res.write(': ping\n\n'), 25_000)
+  const ping = setInterval(() => write({ type: 'ping' }), 10_000)
   req.on('close', () => { clearInterval(ping); session.listeners.delete(write) })
+}
+
+// Kept across restarts so an open tab reconnects. Delete the file to get a new one.
+async function savedToken(file = path.join(homedir(), '.claude-squad', 'webui-token')) {
+  const old = (await readFile(file, 'utf8').catch(() => '')).trim()
+  if (old.length >= 32) return old
+  const token = randomBytes(24).toString('base64url')
+  await writeFile(file, token, { mode: 0o600 })
+  return token
 }
 
 async function main() {
@@ -111,7 +138,7 @@ async function main() {
   if (!statSync(cwd).isDirectory()) throw new Error(`${cwd} is not a directory`)
   const claudePath = realpathSync(execFileSync('bash', ['-c', 'command -v claude'], { encoding: 'utf8' }).trim())
   const session = new Session({ cwd, claudePath, model: o.model, resume: o.resume })
-  const token = randomBytes(24).toString('base64url')
+  const token = await savedToken()
   const server = createServer(session, token)
   await new Promise((ok, fail) => server.once('error', fail).listen(Number(o.port), '127.0.0.1', ok))
   console.log(`Working in ${cwd}\nOpen http://localhost:${server.address().port}/?token=${token}`)

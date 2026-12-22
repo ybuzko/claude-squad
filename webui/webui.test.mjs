@@ -160,6 +160,11 @@ test('server rejects wrong host, origin and token', async (t) => {
   const good = { host: `localhost:${port}`, origin: `http://localhost:${port}`, cookie: `cs_webui_${port}=tok` }
   const shell = async (headers) => (await call('POST', '/api/shell', headers, '{"command":"true"}')).statusCode
   assert.equal(await shell(good), 200)
+  const shells = () => session.events.filter((e) => e.type === 'shell').length
+  const before = shells()
+  const retry = { ...good, 'x-request-id': 'r1' }
+  assert.deepEqual(await Promise.all([shell(retry), shell(retry), shell(retry)]), [200, 200, 200])
+  assert.equal(shells(), before + 1, 'a retried request runs once')
   assert.equal(await shell({ ...good, host: `evil.test:${port}` }), 403)
   assert.equal(await shell({ ...good, origin: 'https://evil.test' }), 403)
   assert.equal(await shell({ host: good.host, cookie: good.cookie }), 403)

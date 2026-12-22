@@ -11,12 +11,23 @@ DOMPurify.addHook('afterSanitizeAttributes', (n) => {
 const toHTML = (tokens) => DOMPurify.sanitize(marked.parser(tokens), { FORBID_TAGS: ['style', 'form', 'input', 'button'] })
 
 let showError = () => {}
+// The Windows-to-WSL localhost relay sometimes drops or hangs a connection, so a request
+// is retried. The server runs each request id once, however many times it arrives.
 async function post(action, body = {}) {
-  try {
-    const res = await fetch(`/api/${action}`, { method: 'POST', body: JSON.stringify(body) })
+  const id = crypto.randomUUID()
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, 150 * attempt))
+    let res, text
+    try {
+      res = await fetch(`/api/${action}`, { method: 'POST', body: JSON.stringify(body), headers: { 'x-request-id': id }, signal: AbortSignal.timeout(2500) })
+      text = await res.text()
+    } catch { continue }
     if (res.ok) return true
-    showError((await res.text().then((t) => { try { return JSON.parse(t).error } catch { return t } })) || `Error ${res.status}`)
-  } catch { showError('The server is not reachable.') }
+    try { text = JSON.parse(text).error } catch { /* plain text */ }
+    showError(text || `Error ${res.status}`)
+    return false
+  }
+  showError('The server is not reachable. Nothing was lost: your text is still in the box.')
   return false
 }
 
@@ -32,8 +43,13 @@ const draw = () => {
 }
 function connect() {
   const es = new EventSource('/api/events')
+  let timer
+  const again = (ms) => { clearTimeout(timer); timer = setTimeout(() => { es.close(); online = false; draw(); connect() }, ms) }
+  again(5000)
   es.onmessage = ({ data }) => {
+    again(25_000) // the server pings every 10s, so silence means a dead connection
     const e = JSON.parse(data)
+    if (e.type === 'ping') return
     if (e.type === 'snapshot') {
       view = emptyView(); state = e.state; partial = e.partial; online = true
       for (const x of e.events) apply(view, x)
@@ -44,8 +60,7 @@ function connect() {
     draw()
   }
   es.onerror = () => {
-    online = false; draw()
-    if (es.readyState === EventSource.CLOSED) setTimeout(connect, 2000)
+    online = false; draw(); again(500)
   }
 }
 
