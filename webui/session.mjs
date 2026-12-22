@@ -1,0 +1,283 @@
+// One conversation: turns engine messages, approvals and shell commands into a list of
+// small events that the page replays. The page holds no state the server does not have.
+import { randomUUID } from 'node:crypto'
+import { readdir, readFile } from 'node:fs/promises'
+import * as sdkEngine from './engine.mjs'
+import { runShell, shellNote } from './shell.mjs'
+
+export const MODES = ['default', 'acceptEdits', 'plan']
+
+export class UserError extends Error {}
+
+const textOf = (content) => typeof content === 'string' ? content
+  : Array.isArray(content) ? content.map((b) => b.type === 'text' ? b.text : `[${b.type}]`).join('\n')
+  : ''
+
+const tag = (s, name) => s.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1]
+
+// Finds a terminal that already has this conversation open: two writers lose messages.
+export async function openElsewhere(sessionId) {
+  for (const pid of await readdir('/proc').catch(() => [])) {
+    if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue
+    const args = (await readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => '')).split('\0')
+    if (/(^|\/)(claude|node)$/.test(args[0]) && args.includes(sessionId)) return Number(pid)
+  }
+  return null
+}
+
+export class Session {
+  events = []
+  listeners = new Set()
+  partial = ''
+  state = { busy: false, status: 'starting', mode: 'default', sessionId: null, model: null, plan: null, commands: [], cwd: '' }
+  asks = new Map()
+  shells = new Map()
+  notes = []
+  seen = new Set()
+
+  constructor({ cwd, claudePath, model, mode = 'default', resume, engine = sdkEngine, elsewhere = openElsewhere }) {
+    Object.assign(this, { claudePath, model, engine, elsewhere })
+    Object.assign(this.state, { cwd, mode, sessionId: resume ?? null })
+  }
+
+  emit(type, data = {}) {
+    const event = { seq: this.events.length + 1, type, ...data }
+    this.events.push(event)
+    for (const l of this.listeners) l(event)
+  }
+  live(type, data) { for (const l of this.listeners) l({ type, ...data }) }
+  patch(changes) {
+    Object.assign(this.state, changes)
+    this.live('state', { state: this.state })
+  }
+
+  async open() {
+    this.patch({ status: 'starting' })
+    try {
+      if (this.state.sessionId) {
+        const pid = await this.elsewhere(this.state.sessionId)
+        if (pid) throw new UserError(`This conversation is still open in a terminal (pid ${pid}). Exit it first.`)
+        await this.loadHistory()
+      }
+      this.handle = await this.engine.start({
+        cwd: this.state.cwd, claudePath: this.claudePath, model: this.model,
+        mode: this.state.mode, resume: this.state.sessionId ?? undefined,
+        onMessage: (m) => this.onMessage(m),
+        onPermission: (tool, input, opts) => this.onPermission(tool, input, opts),
+        onClosed: (r) => this.onClosed(r),
+      })
+    } catch (err) {
+      this.patch({ status: this.state.sessionId ? 'released' : 'failed' })
+      throw err
+    }
+    this.patch({
+      status: 'open', plan: this.handle.plan,
+      commands: this.handle.commands.map(({ name, description }) => ({ name, description: (description ?? '').slice(0, 160) })),
+    })
+  }
+
+  async loadHistory() {
+    const past = await this.engine.history(this.state.sessionId, this.state.cwd)
+    this.events = []
+    this.seen.clear()
+    this.live('restart')
+    for (const m of past) this.onMessage(m, true)
+  }
+
+  onMessage(m, past = false) {
+    if (m.uuid && ['assistant', 'user'].includes(m.type)) {
+      if (this.seen.has(m.uuid)) return // compaction replays earlier messages
+      this.seen.add(m.uuid)
+    }
+    const sub = !!m.parent_tool_use_id
+    switch (m.type) {
+      case 'stream_event':
+        if (!sub && m.event.type === 'content_block_delta' && m.event.delta.type === 'text_delta') {
+          this.partial += m.event.delta.text
+          this.live('delta', { text: m.event.delta.text })
+        }
+        return
+      case 'assistant':
+        if (!past) this.busy(true)
+        for (const b of m.message.content) {
+          if (b.type === 'text' && b.text.trim()) {
+            if (!sub) this.partial = ''
+            this.emit('text', { text: b.text, sub })
+          }
+          if (b.type === 'tool_use') this.emit('tool', { id: b.id, name: b.name, input: b.input, sub })
+        }
+        return
+      case 'user': return this.onUserMessage(m, past)
+      case 'system':
+        if (m.subtype === 'init') this.patch({ sessionId: m.session_id, model: m.model })
+        if (m.subtype === 'status' && m.status) this.busy(true, m.status)
+        if (m.subtype === 'compact_boundary') this.emit('info', { text: 'Conversation compacted' })
+        return
+      case 'conversation_reset':
+        this.emit('info', { text: 'Conversation cleared. Claude no longer sees anything above.' })
+        return
+      case 'result':
+        this.partial = ''
+        if (this.interrupted) this.emit('info', { text: 'Interrupted' })
+        else if (m.is_error || m.subtype !== 'success') this.emit('error', { text: m.errors?.join('\n') || m.result || m.subtype })
+        this.interrupted = false
+        this.busy(false)
+        for (const done of this.onIdle?.splice(0) ?? []) done()
+    }
+  }
+
+  onUserMessage(m, past) {
+    const { content } = m.message
+    for (const b of Array.isArray(content) ? content : []) {
+      if (b.type === 'tool_result') this.emit('tool_result', { id: b.tool_use_id, text: textOf(b.content).slice(0, 100_000), isError: !!b.is_error })
+    }
+    const text = typeof content === 'string' ? content : textOf(content.filter((b) => b.type === 'text'))
+    const local = tag(text, 'local-command-stdout')
+    if (local?.trim()) return this.emit('info', { text: local.trim() })
+    if (!past || m.parent_tool_use_id || !text.trim()) return // live messages were shown when sent
+    const command = tag(text, 'bash-input')
+    if (command !== undefined) {
+      const id = randomUUID()
+      this.emit('shell', { id, command, shared: true })
+      this.emit('shell_out', { id, text: (tag(text, 'bash-stdout') ?? '') + (tag(text, 'bash-stderr') ?? '') })
+      const code = text.match(/\(exit code (\d+)\)/)?.[1]
+      this.emit('shell_end', { id, code: code === undefined ? null : Number(code) })
+      const rest = text.replace(/^[\s\S]*<\/bash-stderr>\n?(\((exit code|killed by)[^)]*\))?/, '').trim()
+      if (rest) this.emit('user', { text: rest })
+      return
+    }
+    const slash = tag(text, 'command-name')
+    if (slash) return this.emit('user', { text: `${slash} ${tag(text, 'command-args') ?? ''}`.trim() })
+    if (!/^\s*<(system-reminder|local-command|bash-|task-)|^This session is being continued/.test(text)) this.emit('user', { text })
+  }
+
+  busy(busy, activity = null) {
+    if (this.state.busy !== busy || this.state.activity !== activity) this.patch({ busy, activity })
+  }
+  requireOpen() {
+    if (this.state.status !== 'open') throw new UserError('This session is not running here.')
+  }
+
+  send(text) {
+    this.requireOpen()
+    if (!text.trim()) throw new UserError('Empty message.')
+    this.emit('user', { text })
+    // A slash command must be the whole message, so notes wait for the next plain one.
+    if (this.notes.length && !text.startsWith('/')) text = `${this.notes.splice(0).join('\n')}\n\n${text}`
+    this.busy(true)
+    this.handle.send(text)
+  }
+
+  shell(command, shared) {
+    if (!command.trim()) throw new UserError('Empty command.')
+    const id = randomUUID()
+    this.emit('shell', { id, command, shared })
+    this.shells.set(id, runShell(command, {
+      cwd: this.state.cwd,
+      onOutput: (text) => this.emit('shell_out', { id, text }),
+      onEnd: (r) => {
+        this.shells.delete(id)
+        if (shared) this.notes.push(shellNote(command, r))
+        this.emit('shell_end', { id, code: r.code, signal: r.signal, ms: r.ms })
+      },
+    }))
+    return id
+  }
+  stopShell(id) { this.shells.get(id)?.stop() }
+
+  onPermission(tool, input, opts) {
+    const id = randomUUID()
+    const rules = opts.suppressAlwaysAllowRule || opts.defaultToNo || opts.autoModeUnchecked ? []
+      : (opts.suggestions ?? []).filter((s) => s.type === 'addRules' && s.behavior === 'allow').flatMap((s) => s.rules)
+    return new Promise((resolve) => {
+      const finish = (result, outcome, detail) => {
+        if (!this.asks.delete(id)) return
+        opts.signal.removeEventListener('abort', cancel)
+        this.emit('ask_done', { id, outcome, detail })
+        resolve(result)
+      }
+      const cancel = () => finish({ behavior: 'deny', message: 'Cancelled' }, 'cancelled')
+      this.asks.set(id, { tool, input, rules, finish })
+      this.emit('ask', {
+        id, toolUseId: opts.toolUseID, tool, input,
+        reason: opts.decisionReason, title: opts.title, blockedPath: opts.blockedPath,
+        rules: rules.map((r) => r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName),
+        careful: !!(opts.defaultToNo || opts.autoModeUnchecked),
+      })
+      if (opts.signal.aborted) cancel()
+      else opts.signal.addEventListener('abort', cancel, { once: true })
+    })
+  }
+
+  decide(id, { decision, message, answers }) {
+    const ask = this.asks.get(id)
+    if (!ask) throw new UserError('This request was already answered or cancelled.')
+    if (decision === 'deny') {
+      const why = message?.trim()
+      // The reason goes as a real user message: Claude does not take instructions from a
+      // tool result, which is where the text of a denial ends up.
+      ask.finish({ behavior: 'deny', message: why ? 'The user declined this action. Their message says what to do instead.' : 'The user declined this action.' }, 'denied')
+      if (why) this.send(why)
+      return
+    }
+    if (decision === 'answer' && ask.tool === 'AskUserQuestion') {
+      const complete = ask.input.questions.every((q) => typeof answers?.[q.question] === 'string' && answers[q.question])
+      if (!complete) throw new UserError('Answer every question first.')
+      return ask.finish({ behavior: 'allow', updatedInput: { ...ask.input, answers } }, 'answered', Object.values(answers).join(' · '))
+    }
+    if (ask.tool === 'AskUserQuestion') throw new UserError('This is a question, not an approval.')
+    if (decision === 'allow') return ask.finish({ behavior: 'allow', updatedInput: ask.input }, 'allowed')
+    if (decision === 'allow_session' && ask.rules.length) {
+      // For this session only: nothing is written to a settings file.
+      const updatedPermissions = [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: ask.rules }]
+      return ask.finish({ behavior: 'allow', updatedInput: ask.input, updatedPermissions }, 'allowed for this session')
+    }
+    throw new UserError('Unknown decision.')
+  }
+
+  async interrupt() {
+    this.requireOpen()
+    if (!this.state.busy) return
+    this.interrupted = true
+    await this.handle.interrupt()
+  }
+
+  async setMode(mode) {
+    this.requireOpen()
+    if (!MODES.includes(mode)) throw new UserError('Unknown mode.')
+    await this.handle.setMode(mode)
+    this.patch({ mode })
+  }
+
+  // Ends the web side so the conversation can be opened in a terminal.
+  async release() {
+    this.requireOpen()
+    if (!this.state.sessionId) throw new UserError('Send a message first: there is no conversation yet.')
+    if (this.state.busy) throw new UserError('Claude is working. Stop it or wait first.')
+    if (this.notes.length) {
+      const saved = new Promise((r) => { (this.onIdle ??= []).push(r) })
+      this.handle.note(this.notes.splice(0).join('\n'))
+      await Promise.race([saved, new Promise((r) => setTimeout(r, 5000))])
+    }
+    const closed = new Promise((r) => { this.closedNow = r })
+    this.handle.close()
+    await closed
+    this.patch({ status: 'released' })
+  }
+
+  onClosed({ expected, error }) {
+    for (const ask of [...this.asks.values()]) ask.finish({ behavior: 'deny', message: 'Session closed' }, 'cancelled')
+    this.partial = ''
+    this.busy(false)
+    if (!expected) {
+      this.emit('error', { text: `Claude stopped: ${error?.message ?? 'the process ended'}` })
+      this.patch({ status: this.state.sessionId ? 'released' : 'failed' })
+    }
+    this.closedNow?.()
+  }
+
+  shutdown() {
+    for (const s of this.shells.values()) s.killNow()
+    this.handle?.close()
+  }
+}

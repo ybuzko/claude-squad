@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import { test } from 'node:test'
+import { billingProblem, planEnv } from './engine.mjs'
+import { createServer } from './server.mjs'
+import { Session } from './session.mjs'
+
+const until = async (fn) => {
+  for (let i = 0; i < 300; i++) { const v = fn(); if (v) return v; await new Promise((r) => setTimeout(r, 10)) }
+  throw new Error('timed out')
+}
+
+async function setup() {
+  const sent = []
+  let hooks
+  const engine = {
+    history: async () => [],
+    start: async (o) => {
+      hooks = o
+      return { plan: 'Team', commands: [], send: (t) => sent.push(t), note: (t) => { sent.push(`note:${t}`); o.onMessage({ type: 'result', subtype: 'success' }) },
+        interrupt: async () => {}, setMode: async () => {}, close: () => o.onClosed({ expected: true }) }
+    },
+  }
+  const session = new Session({ cwd: tmpdir(), engine, elsewhere: async () => null })
+  await session.open()
+  const ask = (tool, input, extra) => {
+    const ac = new AbortController()
+    const result = hooks.onPermission(tool, input, { signal: ac.signal, toolUseID: 't', ...extra })
+    return { ac, result, id: session.events.at(-1).id }
+  }
+  return { session, sent, ask, hooks }
+}
+
+test('billing: only a Claude plan login is accepted', () => {
+  const plan = { apiProvider: 'firstParty', subscriptionType: 'Claude Team' }
+  assert.equal(billingProblem(plan), null)
+  assert.match(billingProblem({ ...plan, apiKeySource: 'ANTHROPIC_API_KEY' }), /API key/)
+  assert.match(billingProblem({ apiProvider: 'firstParty' }), /subscription/)
+  assert.match(billingProblem({ ...plan, apiProvider: 'bedrock' }), /bedrock/)
+  assert.match(billingProblem(undefined), /unknown/)
+  assert.deepEqual(planEnv({ PATH: 'x', ANTHROPIC_API_KEY: 'k', CLAUDE_CODE_USE_BEDROCK: '1', CS_STATUS_KEY: 's', CLAUDECODE: '1' }), { PATH: 'x' })
+})
+
+test('approvals: allow, deny with a reason, and only one answer each', async () => {
+  const { session, sent, ask } = await setup()
+  const a = ask('Bash', { command: 'ls' })
+  session.decide(a.id, { decision: 'allow' })
+  assert.deepEqual(await a.result, { behavior: 'allow', updatedInput: { command: 'ls' } })
+  assert.throws(() => session.decide(a.id, { decision: 'deny' }), /already answered/)
+  const d = ask('Bash', { command: 'rm x' })
+  assert.throws(() => session.decide(d.id, { decision: 'nonsense' }), /Unknown/)
+  session.decide(d.id, { decision: 'deny', message: 'use trash' })
+  const r = await d.result
+  assert.equal(r.behavior, 'deny')
+  assert.doesNotMatch(r.message, /use trash/)
+  assert.deepEqual(sent, ['use trash'])
+})
+
+test('approvals: session rule stays out of settings files, and is refused when not offered', async () => {
+  const { session, ask } = await setup()
+  const suggestions = [{ type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{ toolName: 'Bash', ruleContent: 'ls' }] }, { type: 'setMode', mode: 'acceptEdits', destination: 'session' }]
+  const a = ask('Bash', { command: 'ls' }, { suggestions })
+  session.decide(a.id, { decision: 'allow_session' })
+  assert.deepEqual((await a.result).updatedPermissions, [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: suggestions[0].rules }])
+  const b = ask('Bash', { command: 'ls' }, { suggestions, suppressAlwaysAllowRule: true })
+  assert.throws(() => session.decide(b.id, { decision: 'allow_session' }), /Unknown/)
+})
+
+test('approvals: cancelled by Claude or by the session closing', async () => {
+  const { session, ask, hooks } = await setup()
+  const a = ask('Bash', { command: 'ls' })
+  a.ac.abort()
+  assert.equal((await a.result).behavior, 'deny')
+  const b = ask('Bash', { command: 'ls' })
+  hooks.onClosed({ expected: false, error: new Error('crash') })
+  assert.equal((await b.result).behavior, 'deny')
+  assert.equal(session.events.at(-1).type, 'error')
+})
+
+test('questions need every answer and cannot be approved blindly', async () => {
+  const { session, ask } = await setup()
+  const q = ask('AskUserQuestion', { questions: [{ question: 'A?' }, { question: 'B?' }] })
+  assert.throws(() => session.decide(q.id, { decision: 'allow' }), /question/)
+  assert.throws(() => session.decide(q.id, { decision: 'answer', answers: { 'A?': 'x' } }), /every/)
+  session.decide(q.id, { decision: 'answer', answers: { 'A?': 'x', 'B?': 'y' } })
+  assert.deepEqual((await q.result).updatedInput.answers, { 'A?': 'x', 'B?': 'y' })
+})
+
+test('! output reaches Claude with the next message, !! never does', async () => {
+  const { session, sent } = await setup()
+  session.shell('echo shared-out; echo err >&2; exit 3', true)
+  session.shell('echo private-out', false)
+  await until(() => session.shells.size === 0)
+  assert.equal(session.events.find((e) => e.type === 'shell_end' && e.code === 3).code, 3)
+  session.send('/context')
+  assert.equal(sent[0], '/context')
+  session.send('hello')
+  assert.match(sent[1], /shared-out[\s\S]*err[\s\S]*exit code 3[\s\S]*hello$/)
+  assert.doesNotMatch(sent.join(), /private-out/)
+  session.send('again')
+  assert.equal(sent[2], 'again')
+})
+
+test('interrupting shows no error, a failed turn does', async () => {
+  const { session, hooks } = await setup()
+  const last = () => session.events.at(-1)
+  session.send('x')
+  await session.interrupt()
+  hooks.onMessage({ type: 'result', subtype: 'error_during_execution', is_error: true })
+  assert.deepEqual([last().type, last().text], ['info', 'Interrupted'])
+  session.send('y')
+  hooks.onMessage({ type: 'result', subtype: 'error_during_execution', is_error: true })
+  assert.deepEqual([last().type, last().text], ['error', 'error_during_execution'])
+})
+
+test('! can be stopped, including what it started', async () => {
+  const { session } = await setup()
+  const id = session.shell('sleep 54321 & sleep 54321; echo no', true)
+  await new Promise((r) => setTimeout(r, 100))
+  session.stopShell(id)
+  await until(() => session.shells.size === 0)
+  assert.doesNotMatch(JSON.stringify(session.events.filter((e) => e.type === 'shell_out')), /no/)
+})
+
+test('a conversation open in a terminal cannot be taken back', async () => {
+  const { session } = await setup()
+  session.state.sessionId = 'abc'
+  await session.release()
+  assert.equal(session.state.status, 'released')
+  session.elsewhere = async () => 42
+  await assert.rejects(session.open(), /pid 42/)
+  assert.throws(() => session.send('x'), /not running here/)
+})
+
+test('server rejects wrong host, origin and token', async (t) => {
+  const { session } = await setup()
+  const server = createServer(session, 'tok')
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { port } = server.address()
+  const call = (method, path, headers, body) => new Promise((resolve, reject) => {
+    const req = http.request({ port, host: '127.0.0.1', method, path, headers }, (res) => { res.resume(); resolve(res) })
+    req.on('error', reject).end(body)
+  })
+  const good = { host: `localhost:${port}`, origin: `http://localhost:${port}`, cookie: `cs_webui_${port}=tok` }
+  const shell = async (headers) => (await call('POST', '/api/shell', headers, '{"command":"true"}')).statusCode
+  assert.equal(await shell(good), 200)
+  assert.equal(await shell({ ...good, host: `evil.test:${port}` }), 403)
+  assert.equal(await shell({ ...good, origin: 'https://evil.test' }), 403)
+  assert.equal(await shell({ host: good.host, cookie: good.cookie }), 403)
+  assert.equal(await shell({ ...good, cookie: `cs_webui_${port}=bad` }), 403)
+  assert.equal((await call('GET', '/api/events', { host: good.host })).statusCode, 403)
+  assert.equal((await call('GET', '/?token=bad', { host: good.host })).statusCode, 403)
+  const login = await call('GET', '/?token=tok', { host: good.host })
+  assert.equal(login.statusCode, 303)
+  assert.match(login.headers['set-cookie'][0], /HttpOnly; SameSite=Strict/)
+  assert.equal((await call('GET', '/../server.mjs', good)).statusCode, 404)
+})

@@ -1,0 +1,20 @@
+{
+  "name": "cs-webui",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "esbuild src/app.jsx --bundle --minify --jsx=automatic --jsx-import-source=preact --outfile=dist/app.js",
+    "start": "npm run -s build && node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.354",
+    "dompurify": "^3.5.2",
+    "esbuild": "^0.28.2",
+    "marked": "^18.4.2",
+    "preact": "^11.3.0"
+  }
+}
