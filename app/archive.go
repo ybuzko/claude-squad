@@ -125,7 +125,7 @@ func (m *home) restoreSession(inst *session.Instance, prompt, reason string) tea
 	return tea.Batch(cmds...)
 }
 
-// resumeInBackground resumes a paused session off the UI goroutine: worktree
+// resumeInBackground resumes a paused session off the UI goroutine: after the archive, worktree
 // recreated at its old path, setup command, then the tmux session (for tickets,
 // `claude --resume`). A non-empty prompt is sent once Claude has started. reason, what
 // asked for the resume, goes to the log.
@@ -142,8 +142,8 @@ func (m *home) resumeInBackground(inst *session.Instance, prompt, reason string)
 	}
 }
 
-// pauseInBackground stops a session off the UI goroutine: uncommitted work committed
-// to the branch, worktree removed, tmux and Claude ended. It stays in the list, paused;
+// pauseInBackground stops a session off the UI goroutine: tmux and Claude ended, the
+// worktree left as it is. It stays in the list, paused;
 // `r` resumes it, and so do new comments on its ticket (see deliverTicketUpdates).
 // reason goes to the log.
 func (m *home) pauseInBackground(inst *session.Instance, reason string) tea.Cmd {
@@ -151,7 +151,7 @@ func (m *home) pauseInBackground(inst *session.Instance, reason string) tea.Cmd 
 	inst.Pausing = true
 	m.tabbedWindow.CleanupTerminalForInstance(inst.Title)
 	return func() tea.Msg {
-		return pauseDoneMsg{instance: inst, err: inst.Stop()}
+		return pauseDoneMsg{instance: inst, err: inst.Pause()}
 	}
 }
 
@@ -174,7 +174,7 @@ func (m *home) handlePauseDone(msg pauseDoneMsg) tea.Cmd {
 func (m *home) handleSessionArchived(msg sessionArchivedMsg) tea.Cmd {
 	var cmds []tea.Cmd
 	if msg.err != nil {
-		// Pause refuses to go on when it cannot commit the worktree, so the session may
+		// Stop refuses to go on when it cannot commit the worktree, so the session may
 		// still be running. Put it back where it is visible and can be retried.
 		inst := msg.instance
 		m.archive.Remove(inst)

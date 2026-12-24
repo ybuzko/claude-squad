@@ -27,7 +27,7 @@ const (
 	Ready
 	// Loading is if the instance is loading (if we are starting it up or something).
 	Loading
-	// Paused is if the instance is paused (worktree removed but branch preserved).
+	// Paused is if the instance is paused (Claude stopped; the worktree stays unless archived).
 	Paused
 	// Blocked is if claude is stuck mid-task on a permission prompt or a question and
 	// cannot proceed until a human acts. Only set from Claude Code hook status files.
@@ -722,8 +722,9 @@ func (i *Instance) TmuxAlive() bool {
 	return i.tmuxSession.DoesSessionExist()
 }
 
-// Pause stops the tmux session and removes the worktree, preserving the branch
-func (i *Instance) Pause() error {
+// commitAndRemoveWorktree is the first half of archiving a live session: uncommitted work
+// is committed to the branch and the worktree removed. The branch stays.
+func (i *Instance) commitAndRemoveWorktree() error {
 	if !i.started {
 		return fmt.Errorf("cannot pause instance that has not been started")
 	}
@@ -861,14 +862,13 @@ func RunSetupCommand(command, dir, title string) (string, error) {
 	return logPath, nil
 }
 
-// Stop pauses a live instance (committing any uncommitted work to its branch and
-// removing the worktree) and ends its tmux session, so nothing keeps running while it
-// is paused or archived. The branch, worktree path and Claude session id are kept,
-// which is what Resume needs to continue the same conversation later. Pause alone
-// leaves the program running in a deleted directory.
+// Stop is what archiving does: any uncommitted work is committed to the branch, the
+// worktree removed and the tmux session ended. The branch, worktree path and Claude
+// session id are kept, which is what Resume needs to continue the same conversation
+// later. Pause is the lighter one, which leaves the worktree alone.
 func (i *Instance) Stop() error {
 	if i.Status != Paused {
-		if err := i.Pause(); err != nil {
+		if err := i.commitAndRemoveWorktree(); err != nil {
 			return err
 		}
 	} else if err := i.removeLeftoverWorktree(); err != nil {
@@ -926,23 +926,23 @@ func (i *Instance) CloseTmux() error {
 
 // prepareWorktree puts a paused session's worktree back on disk, unless it is there.
 func (i *Instance) prepareWorktree() error {
-	// Setup git worktree. Setup removes and re-adds the worktree from the branch, which
-	// throws away anything uncommitted in it. After a normal Pause the directory is gone
-	// and that is exactly what we want; but an instance paused because its tmux session
-	// died still has its worktree — and the work in it — sitting on disk, so leave it be.
-	if valid, err := i.gitWorktree.IsValidWorktree(); err != nil || !valid {
-		if err != nil {
-			log.WarningLog.Printf("could not validate worktree at %s, recreating it: %v",
-				i.gitWorktree.GetWorktreePath(), err)
-		}
-		if err := i.gitWorktree.Setup(); err != nil {
-			log.ErrorLog.Print(err)
-			return fmt.Errorf("failed to setup git worktree: %w", err)
-		}
-		if err := i.runSetupCommand(); err != nil {
-			log.ErrorLog.Print(err)
-			return err
-		}
+	// Setup removes and re-adds the worktree from the branch, which throws away anything
+	// uncommitted in it. Only an archived session has none; a paused one still has its
+	// worktree and the work in it. So when in doubt, stop rather than recreate it.
+	valid, err := i.gitWorktree.IsValidWorktree()
+	if err != nil {
+		return err
+	}
+	if valid {
+		return nil
+	}
+	if err := i.gitWorktree.Setup(); err != nil {
+		log.ErrorLog.Print(err)
+		return fmt.Errorf("failed to setup git worktree: %w", err)
+	}
+	if err := i.runSetupCommand(); err != nil {
+		log.ErrorLog.Print(err)
+		return err
 	}
 	return nil
 }
@@ -980,11 +980,6 @@ func (i *Instance) Resume() error {
 			// If restore fails, fall back to creating new session
 			if err := i.tmuxSession.Start(i.gitWorktree.GetWorktreePath()); err != nil {
 				log.ErrorLog.Print(err)
-				// Cleanup git worktree if tmux session creation fails
-				if cleanupErr := i.gitWorktree.Cleanup(); cleanupErr != nil {
-					err = fmt.Errorf("%v (cleanup error: %v)", err, cleanupErr)
-					log.ErrorLog.Print(err)
-				}
 				return fmt.Errorf("failed to start new session: %w", err)
 			}
 		}
@@ -992,11 +987,6 @@ func (i *Instance) Resume() error {
 		// Create new tmux session
 		if err := i.tmuxSession.Start(i.gitWorktree.GetWorktreePath()); err != nil {
 			log.ErrorLog.Print(err)
-			// Cleanup git worktree if tmux session creation fails
-			if cleanupErr := i.gitWorktree.Cleanup(); cleanupErr != nil {
-				err = fmt.Errorf("%v (cleanup error: %v)", err, cleanupErr)
-				log.ErrorLog.Print(err)
-			}
 			return fmt.Errorf("failed to start new session: %w", err)
 		}
 	}

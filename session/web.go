@@ -24,22 +24,20 @@ const (
 	WebStopped  = "not running"
 )
 
-// CloseForWeb ends the tmux session, leaving the worktree alone, and waits until Claude
-// has let go of the conversation. A paused session gets its worktree back.
-func (i *Instance) CloseForWeb() error {
-	if i.gitWorktree == nil {
+// Pause ends the tmux session, and Claude with it, which frees its memory. The worktree
+// is left as it is, uncommitted work included, so Resume is quick. It returns once Claude
+// has let go of the conversation.
+func (i *Instance) Pause() error {
+	if !i.started {
 		return fmt.Errorf("%s has not been started", i.Title)
 	}
 	if i.Status == Paused {
-		if err := i.prepareWorktree(); err != nil {
-			return err
-		}
-	} else {
-		// Text typed but not sent would be lost. An unreadable box does not block.
-		if hs, err := status.Read(i.StatusKey()); err == nil && hs != nil && hs.AcceptsPrompt() {
-			if empty, err := i.InputBoxEmpty(); err == nil && !empty {
-				return fmt.Errorf("%s has unsent text in its input box; send or clear it first", i.Title)
-			}
+		return fmt.Errorf("%s is already paused", i.Title)
+	}
+	// Text typed but not sent would be lost. An unreadable box does not block.
+	if hs, err := status.Read(i.StatusKey()); err == nil && hs != nil && hs.AcceptsPrompt() {
+		if empty, err := i.InputBoxEmpty(); err == nil && !empty {
+			return fmt.Errorf("%s has unsent text in its input box; send or clear it first", i.Title)
 		}
 	}
 	pid := conversationPID(i.ClaudeSessionID)
@@ -53,6 +51,20 @@ func (i *Instance) CloseForWeb() error {
 			return fmt.Errorf("Claude (pid %d) did not exit", pid)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	return WaitConversationFree(i.ClaudeSessionID, 15*time.Second)
+}
+
+// CloseForWeb frees the conversation for the web UI, with its worktree on disk.
+func (i *Instance) CloseForWeb() error {
+	if i.gitWorktree == nil {
+		return fmt.Errorf("%s has not been started", i.Title)
+	}
+	if i.Status != Paused {
+		return i.Pause()
+	}
+	if err := i.prepareWorktree(); err != nil {
+		return err
 	}
 	return WaitConversationFree(i.ClaudeSessionID, 15*time.Second)
 }

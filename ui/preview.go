@@ -88,10 +88,10 @@ func (p *PreviewPane) UpdateContent(instance *session.Instance) error {
 		))
 		return nil
 	case instance.Pausing:
-		p.setFallbackState("Pausing: committing work to the branch, removing the worktree, stopping Claude...")
+		p.setFallbackState("Pausing: stopping Claude...")
 		return nil
 	case instance.Restoring:
-		p.setFallbackState("Resuming: recreating the worktree, running the setup command, restarting the session...")
+		p.setFallbackState("Resuming the session... (one from the archive first gets its worktree back)")
 		return nil
 	case instance.Archived:
 		p.setFallbackState(lipgloss.JoinVertical(lipgloss.Center,
@@ -103,17 +103,10 @@ func (p *PreviewPane) UpdateContent(instance *session.Instance) error {
 		return nil
 	case instance.Status == session.Paused:
 		p.setFallbackState(lipgloss.JoinVertical(lipgloss.Center,
-			"Session is paused. Press 'r' to resume.",
+			"Session is paused: Claude is stopped, the worktree is as you left it.",
 			"",
-			lipgloss.NewStyle().
-				Foreground(lipgloss.AdaptiveColor{
-					Light: "#FFD700",
-					Dark:  "#FFD700",
-				}).
-				Render(fmt.Sprintf(
-					"The instance can be checked out at '%s' (copied to your clipboard)",
-					instance.Branch,
-				)),
+			"Press 'r' to resume the same conversation.",
+			fmt.Sprintf("Branch: %s", instance.Branch),
 		))
 		return nil
 	}

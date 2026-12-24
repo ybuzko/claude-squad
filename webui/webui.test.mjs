@@ -353,3 +353,8 @@ test('tool calls between responses fold into one described row', async () => {
     ['u', 'Read 2 files, ran 1 shell command', 'x', 'Called Linear 2 times', '9', 'Ran 1 agent', '13'])
   assert.equal(rows[1].key, 'g-1')
 })
+
+test('a session starts in auto mode unless another was chosen', () => {
+  assert.equal(new Session({ name: 'A' }).state.mode, 'auto')
+  assert.equal(new Session({ name: 'A', mode: 'default' }).state.mode, 'default')
+})

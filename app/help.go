@@ -51,7 +51,7 @@ func (h helpTypeGeneral) toContent() string {
 		keyStyle.Render("ctrl-q")+descStyle.Render("    - Detach from session"),
 		"",
 		headerStyle.Render("Handoff:"),
-		keyStyle.Render("p")+descStyle.Render("         - Pause: commit work to the branch, remove the worktree, stop Claude"),
+		keyStyle.Render("p")+descStyle.Render("         - Pause: stop Claude to free its memory; the worktree stays as it is"),
 		keyStyle.Render("r")+descStyle.Render("         - Resume a paused session (new ticket comments resume it too)"),
 		keyStyle.Render("w")+descStyle.Render("         - Move to the web UI and open the browser; again to bring it back"),
 		keyStyle.Render("P")+descStyle.Render("         - Commit and push branch to github"),

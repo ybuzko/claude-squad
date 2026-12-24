@@ -16,7 +16,7 @@ const (
 	KeyReview
 	KeyPush
 	KeySubmit
-	// KeyPause stops a session (worktree removed, Claude stopped) until `r` or a
+	// KeyPause stops a session (Claude stopped, worktree kept) until `r` or a
 	// ticket update resumes it.
 	KeyPause
 

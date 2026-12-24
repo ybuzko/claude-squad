@@ -47,7 +47,7 @@ export class Session {
   events = []
   listeners = new Set()
   partial = ''
-  state = { busy: false, status: 'starting', mode: 'default', sessionId: null, model: null, plan: null, commands: [], cwd: '' }
+  state = { busy: false, status: 'starting', mode: 'auto', sessionId: null, model: null, plan: null, commands: [], cwd: '' }
   asks = new Map()
   shells = new Map()
   notes = []
@@ -56,7 +56,7 @@ export class Session {
   // spec is what it takes to open the session again after a server restart.
   constructor({ claudePath, engine = sdkEngine, elsewhere = openElsewhere, transcript = (id) => new Transcript(id), ...spec }) {
     Object.assign(this, { claudePath, engine, elsewhere, transcript, spec })
-    const { name, title, cwd, mode = 'default', resume = null, fromCS = false } = spec
+    const { name, title, cwd, mode = 'auto', resume = null, fromCS = false } = spec
     Object.assign(this.state, { name, title, cwd, mode, sessionId: resume, fromCS })
   }
 

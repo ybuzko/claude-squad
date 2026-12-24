@@ -15,6 +15,8 @@ open the link it prints. Tests: `npm test`.
   and live until you press "Continue here".
 - **Tool calls** between two responses are one line ("Read 2 files, ran 1 shell command")
   that opens to show each call. A waiting approval is never folded.
+- **Permission mode** is Auto unless you pick another in the page; the choice is kept per
+  session.
 - **Approvals** wait on the server, so they survive a page reload. "Allow for this
   session" writes nothing to a settings file.
 - **`!cmd`** runs in the worktree at once; Claude gets the output with your next message.

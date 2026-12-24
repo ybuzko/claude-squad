@@ -137,7 +137,7 @@ batch of spawns all hit the dialog, which the auto-dismiss answers.
 | `t` | Prompt for an issue id (any ticket, in the view or not) and spawn it like the poller would. A ticket that already has a session is never spawned twice: an archived session is restored, with `spawn.resume_prompt`, and an active one is selected (typing an id already in the list jumps to it with no Linear lookup, so `t TSA-450` doubles as "go to ticket"). Sessions are matched by Linear UUID, so a ticket that moved teams (TSA-312 → BILL-601) finds its session under either id |
 | `D` | On any session (any state but loading/resuming): **archive** it. Plain `n`/`N` sessions too; upstream kill is gone (delete for good from the archive) |
 | `a` | Toggle the archive view (also outside Linear mode). There: `r` restores (no prompt), `D` deletes for good, `a`/`esc` goes back |
-| `p` | Pause (upstream: push): `Instance.Stop()` in the background, i.e. uncommitted work committed to the branch, worktree removed, tmux and Claude ended; the session stays in the list. Asks first only if Claude is mid-turn. Paused tickets are still watched: new comments by others resume them with the update prompt |
+| `p` | Pause (upstream: push): `Instance.Pause()` in the background, i.e. tmux and Claude ended, which frees their memory. The worktree is left as it is and nothing is committed, so `r` takes about a second; archiving (`D`, `Instance.Stop()`) is what commits and removes it. Refuses if the input box has unsent text. The session stays in the list. Asks first only if Claude is mid-turn. Paused tickets are still watched: new comments by others resume them with the update prompt |
 | `P` | Commit and push the branch (upstream `p`) |
 | `w` | Move the session to the web UI and open the browser, or bring it back (needs `web.dir`, see Web UI) |
 | `r` | Resume a paused session (e.g. after `p` or after its tmux server died), in the background. On a live session shown as done (✓), reopen it: it goes back to showing what it is doing |
@@ -259,8 +259,9 @@ with `D`, restored only with `r` in the archive, and resume with `claude -c`.
 - **Archived by hand (`D`) while still in the view** stays archived until the ticket
   leaves and comes back. Tickets started with `t` from outside the view are archived by
   the poller only after they have entered the view and left it.
-- A session paused because its tmux died keeps its worktree on disk; archiving it
+- A paused session keeps its worktree on disk; archiving it
   commits any uncommitted work to the branch (locally) and removes that worktree too.
+- A resume that fails leaves the worktree and branch alone (upstream deleted both).
 - If archiving fails (e.g. the commit fails), the session goes back to the active list
   and an automatic archive is retried on the next poll.
 - Permanent delete (archive view, `D`) removes the record, branch and status file. The
