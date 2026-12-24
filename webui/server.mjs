@@ -7,14 +7,16 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { Session, UserError } from './session.mjs'
+import { Activity } from './transcript.mjs'
 
 const HERE = import.meta.dirname
 const FILES = {
   '/app.js': ['dist/app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['src/style.css', 'text/css; charset=utf-8'],
+  '/font.woff2': ['node_modules/@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2', 'font/woff2'],
 }
 const HEADERS = {
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'cross-origin-resource-policy': 'same-origin',
@@ -47,6 +49,8 @@ export class Sessions {
   syncedAt = 0
   wanted = new Map()
   saving = Promise.resolve()
+  activity = new Activity()
+  updated = new Map()
   constructor({ file, claudePath, engine, elsewhere }) { Object.assign(this, { file, claudePath, engine, elsewhere }) }
 
   add(spec) {
@@ -55,7 +59,7 @@ export class Sessions {
     session.listeners.add((e) => {
       if (['state', 'ask', 'ask_done', 'gone'].includes(e.type)) this.changed()
       if (e.type !== 'state') return
-      const now = JSON.stringify([e.state.sessionId, e.state.mode, e.state.status === 'returned'])
+      const now = JSON.stringify([e.state.sessionId, e.state.mode, e.state.status === 'returned', session.spec.model, session.spec.effort])
       if (now !== last) this.save()
       last = now
     })
@@ -90,7 +94,7 @@ export class Sessions {
     let session = this.byName.get(name)
     if (session?.state.status === 'open') return
     if (session?.state.status === 'starting') return session.opening
-    session = this.add({ name, title, cwd: realpathSync(cwd), resume, append, fromCS: true, mode: session?.state.mode,
+    session = this.add({ name, title, cwd: realpathSync(cwd), resume, append, fromCS: true, mode: session?.state.mode, model: session?.spec.model, effort: session?.spec.effort,
       env: Object.fromEntries(Object.entries(env ?? {}).filter(([k]) => k.startsWith('CS_'))) })
     try { await session.open() } catch (err) {
       this.byName.delete(name)
@@ -136,15 +140,30 @@ export class Sessions {
     }
     for (const w of this.watchers) if (w.name) w.follow()
     this.changed()
+    this.readActivity()
     const wanted = [...this.wanted].map(([name, w]) => ({ name, ...w }))
     this.wanted.clear()
     return { sessions: this.list(), wanted }
+  }
+  async readActivity() {
+    if (this.reading) return
+    this.reading = true
+    try {
+      for (const r of this.rows) {
+        const at = await this.activity.read(this.byName.get(r.name)?.state.sessionId ?? r.session_id)
+        if (at) this.updated.set(r.name, at)
+      }
+      this.changed()
+    } catch (err) { console.error('reading activity:', err.message) } finally { this.reading = false }
   }
   want(name, request) { this.wanted.set(name, { ...this.wanted.get(name), ...request }) }
 
   // The list as pages show it. For sessions held here the server knows best.
   view() {
-    const rows = this.rows.map(({ session_id, cwd, ...row }) => this.byName.has(row.name) ? { ...row, ...this.here(row.name) } : { ...row, web: false })
+    const rows = this.rows.map(({ session_id, cwd, ...rest }) => {
+      const row = { ...rest, updated: this.updated.get(rest.name) }
+      return this.byName.has(row.name) ? { ...row, ...this.here(row.name) } : { ...row, web: false }
+    })
     for (const [name, s] of this.byName) {
       if (!rows.some((r) => r.name === name)) rows.push({ name, id: name, title: s.state.title ?? '', ...this.here(name) })
     }
@@ -202,6 +221,8 @@ const actions = {
   decide: (s, b) => s.decide(b.id, b),
   interrupt: (s) => s.interrupt(),
   mode: (s, b) => s.setMode(b.mode),
+  model: (s, b) => s.setModel(b.model),
+  effort: (s, b) => s.setEffort(b.effort),
   start: (s) => s.open(),
   // cs polls for sessions marked returned and resumes them in the terminal.
   hand_back: async (s) => {
@@ -210,6 +231,9 @@ const actions = {
     s.patch({ status: 'returned' })
   },
 }
+
+// What only cs can do; it asks for these on its next sync.
+const forCS = { move: 'move sessions here', pause: 'pause sessions', archive: 'archive sessions' }
 
 // Runs each request id once: a retry whose first try did arrive gets the same outcome.
 function once() {
@@ -280,13 +304,13 @@ export function createServer(sessions, token) {
       const session = sessions.byName.get(name)
       if (req.method === 'POST') {
         if (req.headers.origin !== `http://${req.headers.host}`) return reply(403, 'Wrong origin')
-        if (area !== 'api' || action !== 'move' && !Object.hasOwn(actions, action ?? '')) return reply(404)
+        if (area !== 'api' || !Object.hasOwn(forCS, action ?? '') && !Object.hasOwn(actions, action ?? '')) return reply(404)
         const body = await readJSON(req)
-        if (action === 'move') {
-          // cs does the moving; it asks for this on its next sync.
-          if (session) return json(200, { ok: true })
-          if (!sessions.csRuns()) throw new UserError('cs is not running. Start it to move sessions here.')
-          sessions.want(name, { move: true, force: !!body.force })
+        if (Object.hasOwn(forCS, action)) {
+          if (action === 'move' && session) return json(200, { ok: true })
+          if (!sessions.csRuns()) throw new UserError(`cs is not running. Start it to ${forCS[action]}.`)
+          if (!sessions.rows.some((r) => r.name === name)) throw new UserError('cs does not have this session.')
+          sessions.want(name, { [action]: true, force: !!body.force })
           return json(200, { ok: true })
         }
         if (!session) throw new UserError('This session is back in cs.')

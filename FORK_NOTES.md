@@ -385,6 +385,15 @@ only the process running Claude changes, and only one ever has the conversation 
   transcript file (`webui/transcript.mjs`, the last 8 MB); that also clears its news mark.
   "Continue here" moves it, as `w` does, without a new browser window; a paused session
   gets its worktree back first. Alt+Up/Down switch sessions.
+  It sorts by status (cs's order), name, or when something was last said in the
+  transcript (a resume does not count), and its width can be dragged.
+- **Pause, resume and archive** have buttons in the page, for sessions on either side.
+  The server passes them to cs with the next sync; for a session in the browser cs ends
+  that side first (`stopInWeb`). They need confirming mid-turn, archiving always.
+- **Model and effort** are switched for the browser session only and kept over a server
+  restart. No settings file changes, and the terminal does not take them over.
+- **Look:** dark only, from `LOOP_BRAND_COLORS` in the backend repo and the deck template
+  (charcoal, Loop yellow, Plus Jakarta Sans, which npm brings and the server serves).
 - **Out:** starts the server if none runs (cs also does at startup; `node server.mjs`, detached, so it outlives cs;
   log in `~/.claude-squad/logs/webui.log`), ends the tmux session, waits for Claude to
   exit, has the server resume the conversation and opens the browser. Asks first mid-turn;

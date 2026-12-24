@@ -131,6 +131,9 @@ type home struct {
 	// has made sure that server runs.
 	webNotices []webclient.Notice
 	webStarted bool
+	// webReleasedAt is when a session left the web UI, to tell a list the server sent
+	// before that from a later one.
+	webReleasedAt map[*session.Instance]time.Time
 	// focusRequest is where a clicked notification names its session; see focus.go.
 	focusRequest string
 
@@ -496,6 +499,8 @@ func (m *home) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleWebOpened(msg)
 	case webBrowserMsg:
 		return m, m.handleWebBrowser(msg)
+	case webStoppedMsg:
+		return m, m.handleWebStopped(msg)
 	case webReturnedMsg:
 		return m, m.handleWebReturned(msg)
 	case webPollTickMsg:

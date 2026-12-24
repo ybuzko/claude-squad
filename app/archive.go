@@ -161,6 +161,7 @@ func (m *home) handlePauseDone(msg pauseDoneMsg) tea.Cmd {
 	var cmds []tea.Cmd
 	if msg.err != nil {
 		log.ErrorLog.Printf("%s: pause failed: %v", inst.Title, msg.err)
+		m.webNotice(inst, "Could not pause: "+msg.err.Error())
 		cmds = append(cmds, m.handleError(fmt.Errorf("pausing %s: %w", inst.Title, msg.err)))
 	} else {
 		log.InfoLog.Printf("%s: paused", inst.Title)
@@ -182,6 +183,7 @@ func (m *home) handleSessionArchived(msg sessionArchivedMsg) tea.Cmd {
 		inst.ArchivedAt = time.Time{}
 		inst.InView = msg.prevInView
 		m.list.AddInstance(inst)()
+		m.webNotice(inst, "Could not archive: "+msg.err.Error())
 		cmds = append(cmds, m.handleError(fmt.Errorf("archiving %s failed, kept it active: %w", inst.Title, msg.err)))
 	} else {
 		log.InfoLog.Printf("%s: archived", msg.instance.Title)

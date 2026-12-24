@@ -1,5 +1,5 @@
 // The only file that knows about the Agent SDK. session.mjs uses start(), and what it
-// returns: send, note, interrupt, setMode, close. A tmux-backed engine could replace it.
+// returns: send, note, interrupt, setMode, setModel, setEffort, current, close. A tmux-backed engine could replace it.
 import { query } from '@anthropic-ai/claude-agent-sdk'
 
 // An API key in the environment would move billing from the plan to API rates. The rest
@@ -18,7 +18,12 @@ export function billingProblem(account) {
   return null
 }
 
-export async function start({ cwd, claudePath, model, mode, resume, append, env, onMessage, onPermission, onClosed }) {
+// "Default" stands for one of the others, so it is left out.
+const modelChoices = (models) => models.filter((m) => m.value !== 'default').map((m) => ({
+  value: m.value, id: m.resolvedModel ?? m.value, name: m.displayName, older: !!m.overflow, efforts: m.supportedEffortLevels ?? [],
+}))
+
+export async function start({ cwd, claudePath, model, effort, mode, resume, append, env, onMessage, onPermission, onClosed }) {
   const queue = []
   let wake = null
   let closed = false
@@ -36,7 +41,7 @@ export async function start({ cwd, claudePath, model, mode, resume, append, env,
   const q = query({
     prompt: input(),
     options: {
-      cwd, model, resume,
+      cwd, model, effort, resume,
       env: { ...planEnv(), ...env },
       pathToClaudeCodeExecutable: claudePath,
       permissionMode: mode,
@@ -49,12 +54,13 @@ export async function start({ cwd, claudePath, model, mode, resume, append, env,
   const close = () => { closed = true; wake?.(); q.close() }
 
   // Nothing is sent to the model before this check passes.
-  let account, commands
+  let account, commands, models
   try {
     account = await q.accountInfo()
     const problem = billingProblem(account)
     if (problem) throw new Error(`Refusing to start: ${problem}.`)
     commands = await q.supportedCommands()
+    models = await q.supportedModels()
   } catch (err) {
     close()
     throw err
@@ -80,11 +86,20 @@ export async function start({ cwd, claudePath, model, mode, resume, append, env,
   return {
     plan: account.subscriptionType,
     commands,
+    models: modelChoices(models),
     send: (text) => push(text),
     // Adds context without starting a turn.
     note: (text) => push(text, { shouldQuery: false }),
     interrupt: () => q.interrupt(),
     setMode: (m) => q.setPermissionMode(m),
+    // Both last for this session only; no settings file is written.
+    setModel: (m) => q.setModel(m),
+    setEffort: (effortLevel) => q.applyFlagSettings({ effortLevel }),
+    // What the next message will use.
+    current: async () => {
+      const { model, effort } = (await q.getSettings()).applied
+      return { model, effort }
+    },
     close,
   }
 }

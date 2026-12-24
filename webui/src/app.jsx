@@ -61,7 +61,7 @@ function connect() {
     const e = JSON.parse(data)
     if (e.type === 'ping') return
     if (e.type === 'sessions') { list = e; if (!name) online = true; return draw() }
-    if (e.type === 'notice') { if (e.name === name) { moving = 0; showError(e.text) } return draw() }
+    if (e.type === 'notice') { if (e.name === name) { pending = null; showError(e.text) } return draw() }
     if (e.type === 'snapshot') {
       view = emptyView(); state = e.state; partial = e.partial; online = true
       for (const x of e.events) apply(view, x)
@@ -83,7 +83,7 @@ function go(next, push = true) {
   if (next === name) return
   name = next
   if (push) history.pushState(null, '', next ? `/s/${encodeURIComponent(next)}` : '/')
-  view = emptyView(); state = {}; partial = ''; moving = 0
+  view = emptyView(); state = {}; partial = ''; pending = null
   showError('')
   for (const f of shown) f()
   connect()
@@ -103,8 +103,14 @@ document.addEventListener('visibilitychange', () => {
 })
 tabs.postMessage('here')
 
-// When the user asked cs to move this session here; cleared once it has or has failed.
-let moving = 0
+// What the user asked cs to do with this session, { what, at }, until it has or has failed.
+let pending = null
+
+// Settings of this browser.
+const saved = {
+  get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback } catch { return fallback } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* not kept */ } },
+}
 
 // ---- rows
 
@@ -308,25 +314,61 @@ const due = (d) => {
   return `due ${m}/${day}${y === new Date().getFullYear() ? '' : `/${y % 100}`}`
 }
 
-const SessionRow = memo(({ row, on }) => <a class={`sess ${row.state} ${on ? 'on' : ''}`} href={`/s/${encodeURIComponent(row.name)}`} aria-current={on ? 'page' : undefined} title={row.title}
+const ago = (t) => {
+  const m = (Date.now() - t) / 60_000
+  return m < 1 ? 'now' : m < 60 ? `${Math.floor(m)}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`
+}
+
+const SessionRow = memo(({ row, on, age }) => <a class={`sess ${row.state} ${on ? 'on' : ''}`} href={`/s/${encodeURIComponent(row.name)}`} aria-current={on ? 'page' : undefined} title={row.title}
   onClick={(e) => { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); go(row.name) }}>
   <i class="state" title={STATES[row.state]} aria-label={STATES[row.state]} />
   <span class="line"><b class="clip">{row.id}</b>
     <span class={`dim clip ${/blocked/i.test(row.ticket_state) ? 'blocked' : ''}`}>{row.ticket_state}{row.due && ` (${due(row.due)})`}</span>
-    <span class="grow" />{row.news && <span class="news" title="News since you last opened it">new</span>}{row.web && <span class="tag">web</span>}</span>
+    <span class="grow" />{row.news && <span class="news" title="News since you last opened it">new</span>}{row.web && <span class="tag">web</span>}{age && <span class="tag">{age}</span>}</span>
   <span class="line dim"><span class="clip">{row.review_pr ? `review #${row.review_pr}: ` : ''}{row.title}</span></span>
-</a>, (a, b) => a.on === b.on && JSON.stringify(a.row) === JSON.stringify(b.row))
+</a>, (a, b) => a.on === b.on && a.age === b.age && JSON.stringify({ ...a.row, updated: 0 }) === JSON.stringify({ ...b.row, updated: 0 }))
 
-// In the order cs has them, held still while the mouse is on the list so that a row does
+// Status is the order cs has: what works or waits for you first.
+const SORTS = { status: 'Status', name: 'Name', updated: 'Updated' }
+let sort = saved.get('sort', { by: 'status', up: true })
+function sortBy(by) {
+  sort = by === sort.by ? { by, up: by === 'status' || !sort.up } : { by, up: by !== 'updated' }
+  saved.set('sort', sort)
+  order = []
+  draw()
+}
+function sorted(rows) {
+  if (sort.by === 'status') return rows
+  const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+  const byName = (a, b) => names.compare(a.id, b.id)
+  // Working ones all count as now, or they would keep swapping places.
+  const at = (r) => r.state === 'working' ? Infinity : r.updated ?? 0
+  const less = sort.by === 'name' ? byName : (a, b) => at(a) === at(b) ? 0 : at(a) - at(b)
+  return [...rows].sort((a, b) => (sort.up ? 1 : -1) * less(a, b) || byName(a, b))
+}
+
+// The order is held still while the mouse is on the list so that a row does
 // not move away from under a click.
 let order = [], hovering = false
 function ordered() {
-  if (!hovering) order = list.rows.map((r) => r.name)
+  if (!hovering || !order.length) order = sorted(list.rows).map((r) => r.name)
   const at = new Map(order.map((n, i) => [n, i]))
   return [...list.rows].sort((a, b) => (at.get(a.name) ?? 1e9) - (at.get(b.name) ?? 1e9))
 }
 
+const WIDTH = { min: 200, max: 640, usual: 310 }
+function Resizer({ width, setWidth }) {
+  const set = (w) => { w = Math.round(Math.min(Math.max(w, WIDTH.min), WIDTH.max, innerWidth * 0.6)); setWidth(w); saved.set('width', w) }
+  return <div class="resizer" role="separator" aria-orientation="vertical" aria-label="Width of the session list" aria-valuenow={width} aria-valuemin={WIDTH.min} aria-valuemax={WIDTH.max} tabIndex={0}
+    title="Drag to resize, double-click to reset"
+    onPointerDown={(e) => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId) }}
+    onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) set(e.clientX) }}
+    onDblClick={() => set(WIDTH.usual)}
+    onKeyDown={(e) => { const d = { ArrowLeft: -16, ArrowRight: 16 }[e.key]; if (d && !e.altKey) { e.preventDefault(); set(width + d) } }} />
+}
+
 function Sidebar({ visible, onPick }) {
+  const [width, setWidth] = useState(saved.get('width', WIDTH.usual))
   const [filter, setFilter] = useState('')
   const nav = useRef()
   const words = filter.toLowerCase().split(/\s+/).filter(Boolean)
@@ -345,35 +387,73 @@ function Sidebar({ visible, onPick }) {
     shown.add(onShown)
     return () => { removeEventListener('keydown', onKey); shown.delete(onShown) }
   }, [])
-  return <aside class={visible ? 'visible' : ''}>
+  return <aside class={visible ? 'visible' : ''} style={{ width: `${width}px` }}>
     <div class="side-top">
-      <div class="counts"><b>Sessions</b> <span class="grow" />{count('needs_you') > 0 && <span class="badge wait">{count('needs_you')} need{count('needs_you') === 1 ? 's' : ''} you</span>}{count('working') > 0 && <span class="badge busy">{count('working')} working</span>}</div>
+      <div class="counts"><b>Sessions</b> <span class="grow" />{count('needs_you') > 0 && <span class="badge wait">{count('needs_you')} need{count('needs_you') === 1 ? 's' : ''} you</span>}{count('working') > 0 && <span class="badge busy">{count('working')} working</span>}
+        <button class="side-close" onClick={onPick}>Close</button></div>
       <input type="search" placeholder="Filter" aria-label="Filter sessions" value={filter} onInput={(e) => setFilter(e.currentTarget.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && rows[0]) { go(rows[0].name); setFilter('') } if (e.key === 'Escape') { e.stopPropagation(); setFilter('') } }} />
-      {online && !list.cs && <div class="dim">cs is not running, so this list may be out of date.</div>}
+      <div class="sorts" role="group" aria-label="Sort by">{Object.entries(SORTS).map(([by, text]) => {
+        const on = sort.by === by
+        const way = !on || by === 'status' ? '' : by === 'name' ? (sort.up ? 'A to Z' : 'Z to A') : sort.up ? 'oldest first' : 'newest first'
+        return <button key={by} class={on ? 'on' : ''} aria-pressed={on} aria-label={`${text}${way && `, ${way}`}`} title={by === 'status' ? 'The order of cs' : way ? `Sorted ${way}. Click to reverse.` : `Sort by ${text.toLowerCase()}`}
+          onClick={() => sortBy(by)}>{text}{way && <span aria-hidden="true"> {sort.up ? '↑' : '↓'}</span>}</button>
+      })}</div>
+      {online && !list.cs && <div class="dim">cs is not sending its session list. Start or restart it.</div>}
     </div>
     <nav ref={nav} aria-label="Sessions" onMouseEnter={() => { hovering = true }} onMouseLeave={() => { hovering = false; draw() }}>
-      {rows.map((r) => <SessionRow key={r.name} row={r} on={r.name === name} />)}
+      {rows.map((r) => <SessionRow key={r.name} row={r} on={r.name === name} age={sort.by === 'updated' && r.updated ? ago(r.updated) : ''} />)}
       {!rows.length && <p class="dim">{list.rows.length ? 'No session matches.' : online ? 'No sessions.' : 'Connecting…'}</p>}
     </nav>
+    <Resizer width={width} setWidth={setWidth} />
   </aside>
 }
 
 // ---- page
 
+const archived = new Set() // from this page, to say so
+
 const STATUS = { starting: 'Starting', released: 'Stopped', failed: 'Stopped', returned: 'In cs' }
+const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' }
+const DOING = { move: 'Moving', pause: 'Pausing', archive: 'Archiving' }
+const ICONS = {
+  pause: <path d="M6 3.5v9M10 3.5v9" />,
+  resume: <path d="M5 3l7.5 5L5 13z" />,
+  archive: <path d="M2 3h12v3H2zM3 6v7h10V6M6.5 9h3" />,
+}
+const IconButton = ({ icon, label, ...rest }) => <button class="icon" aria-label={label} title={label} {...rest}>
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">{ICONS[icon]}</svg></button>
+
+function ModelPicker() {
+  const { models = [], model, effort } = state
+  const now = models.find((m) => m.id === model)
+  const option = (m) => <option key={m.value} value={m.value}>{m.name}</option>
+  return <>
+    {models.length > 0 && <select aria-label="Model" title="Model, for this session in the browser. After a switch, Claude has to read the whole conversation again once." value={now?.value ?? model} onChange={(e) => post('model', { model: e.currentTarget.value })}>
+      {!now && <option value={model}>{model ?? 'Model'}</option>}
+      {models.filter((m) => !m.older).map(option)}
+      {models.some((m) => m.older) && <optgroup label="Older">{models.filter((m) => m.older).map(option)}</optgroup>}
+    </select>}
+    {now?.efforts.length > 0 && effort && <select aria-label="Effort" title="Effort: how much Claude thinks" value={effort} onChange={(e) => post('effort', { effort: e.currentTarget.value })}>
+      {now.efforts.map((x) => <option key={x} value={x}>{EFFORTS[x] ?? x} effort</option>)}
+    </select>}
+  </>
+}
+
 const MODES = { default: 'Ask before acting', acceptEdits: 'Accept file edits', plan: 'Plan only', auto: 'Auto' }
 
 function App() {
   const [, tick] = useState(0)
   const [error, setError] = useState('')
   const [side, setSide] = useState(false)
+  const [confirm, setConfirm] = useState(null) // 'pause' or 'archive', waiting for a yes
   const scroller = useRef()
   const follow = useRef(true)
   useEffect(() => {
     redraw = () => tick((n) => n + 1)
     showError = setError
-    const onShown = () => { follow.current = true }
+    const onShown = () => { follow.current = true; setConfirm(null) }
+    const ages = setInterval(draw, 60_000)
     shown.add(onShown)
     connect()
     const onKey = (e) => {
@@ -390,6 +470,7 @@ function App() {
     addEventListener('pointerup', release)
     addEventListener('pointercancel', release)
     return () => {
+      clearInterval(ages)
       shown.delete(onShown)
       removeEventListener('keydown', onKey)
       removeEventListener('pointerup', release)
@@ -433,12 +514,17 @@ function App() {
   const watching = ['loading', 'terminal', 'returned'].includes(state.status)
   const midTurn = ['working', 'needs_you'].includes(row?.state)
   const busy = watching ? row?.state === 'working' : state.busy
-  if (moving && (open || Date.now() - moving > 60_000)) moving = 0
-  const badge = !online ? ['Connecting', ''] : watching && row ? [row.moving || moving ? 'Moving' : STATES[row.state], row.state === 'needs_you' ? 'wait' : busy ? 'busy' : '']
-    : waiting ? ['Needs you', 'wait'] : state.status !== 'open' ? [STATUS[state.status] ?? '', ''] : busy ? [state.activity === 'compacting' ? 'Compacting' : 'Working', 'busy'] : ['Idle', '']
-  const moveHere = async () => {
-    setError(''); moving = Date.now(); draw()
-    if (!await post('move', { force: midTurn })) { moving = 0; draw() }
+  const paused = watching && row?.state === 'paused'
+  if (pending && (Date.now() - pending.at > 60_000 || pending.what === 'move' && open || pending.what === 'pause' && paused && !row.moving)) pending = null
+  const doing = pending ? DOING[pending.what] : row?.moving ? 'Moving' : ''
+  const badge = !online ? ['Connecting', ''] : watching && row ? [doing || STATES[row.state], row.state === 'needs_you' ? 'wait' : busy ? 'busy' : '']
+    : doing ? [doing, 'busy'] : waiting ? ['Needs you', 'wait'] : state.status !== 'open' ? [STATUS[state.status] ?? '', ''] : busy ? [state.activity === 'compacting' ? 'Compacting' : 'Working', 'busy'] : ['Idle', '']
+  const askCS = async (what) => {
+    setError(''); setConfirm(null)
+    const mine = pending = { what, at: Date.now(), name }
+    if (what === 'archive') archived.add(name)
+    draw()
+    if (!await post(what, { force: midTurn }) && pending === mine) { pending = null; draw() }
   }
   // The link cs registers for its notifications: it brings the cs window forward with
   // this session selected. It must be opened straight from the click.
@@ -450,16 +536,25 @@ function App() {
     <Sidebar visible={side} onPick={() => setSide(false)} />
     <div class="page">
     <header class="top">
+      <div class="title">
       <button class="side-toggle" aria-expanded={side} onClick={() => setSide(!side)}>Sessions</button>
       {row?.ticket_url ? <a class="id" href={row.ticket_url} target="_blank" rel="noopener noreferrer" title="Open in Linear">{label}</a> : <b title={state.cwd}>{label}</b>}
-      {(row?.title || state.title) && <span class="clip">{row?.title || state.title}</span>}
-      {name && badge[0] && <span class={`badge ${badge[1]}`}>{badge[0]}</span>}
-      <span class="dim plan">{state.model} {state.plan && `· ${state.plan}`}</span>
-      <span class="grow" />
-      {open && <select aria-label="Permission mode" value={state.mode} onChange={(e) => post('mode', { mode: e.currentTarget.value })}>
+      {(row?.title || state.title) && <span class="name" title={row?.title || state.title}>{row?.title || state.title}</span>}
+      </div>
+      {name && state.status !== 'gone' && <div class="controls">
+      {badge[0] && <span class={`badge ${badge[1]}`}>{badge[0]}</span>}
+      {open && <ModelPicker />}
+      {open && <select aria-label="Permission mode" title="What Claude may do without asking" value={state.mode} onChange={(e) => post('mode', { mode: e.currentTarget.value })}>
         {Object.entries(MODES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
       </select>}
-      {state.fromCS && open && <button disabled={state.busy} title={state.busy ? 'Claude is working. Stop it or wait first.' : 'Continue this session in the cs terminal'} onClick={backToCS}>Back to cs</button>}
+      {open && state.plan && <span class="dim plan">{state.plan}</span>}
+      <span class="grow" />
+      {row && (paused ? <IconButton icon="resume" label="Resume here" disabled={!!doing || !list.cs} onClick={() => askCS('move')} />
+        : <IconButton icon="pause" label="Pause: stop Claude, keep the worktree" disabled={!!doing || !list.cs} onClick={() => midTurn ? setConfirm('pause') : askCS('pause')} />)}
+      {row && <IconButton icon="archive" label="Archive" disabled={!!doing || !list.cs} onClick={() => setConfirm('archive')} />}
+      {watching && row && <button onClick={backToCS}>Show in cs</button>}
+      {state.fromCS && open && <button disabled={state.busy || !!doing} title={state.busy ? 'Claude is working. Stop it or wait first.' : 'Continue this session in the cs terminal'} onClick={backToCS}>Back to cs</button>}
+      </div>}
     </header>
     <main ref={scroller} onScroll={onScroll} onClick={onClick} onPointerDown={(e) => { pointer.down = e.button === 0 }}>
       <div class="log">
@@ -467,18 +562,21 @@ function App() {
           ? <div key={item.key} class="item"><Tools items={item.items} busy={!!busy && item.items.some((i) => i.kind === 'tool' && i.result === undefined)} /></div>
           : <Row key={item.key} item={item} />)}
         {!name && <p class="dim">Pick a session on the left.</p>}
-        {name && state.status === 'gone' && <p class="dim">{list.cs ? 'There is no such session in cs. It may be archived.' : 'Waiting for cs.'}</p>}
+        {name && state.status === 'gone' && <p class="dim">{archived.has(name) ? 'Archived. To bring it back, press a in cs, pick it, and press r.' : list.cs ? 'There is no such session in cs. It may be archived.' : 'Waiting for cs.'}</p>}
         {name && (!state.status || state.status === 'loading') && <p class="dim">Loading the conversation…</p>}
         {busy && state.status !== 'loading' && !partial && !waiting && <div class="thinking" aria-label="Claude is working"><i /><i /><i /></div>}
       </div>
     </main>
     <footer>
       {error && <div class="banner error" role="alert">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
+      {confirm && !doing && row && <div class="banner ask-first" role="alertdialog" aria-label={confirm === 'archive' ? 'Archive?' : 'Pause?'}>
+        <div>{confirm === 'archive' ? `Archive ${label}? Uncommitted work is committed to its branch and the worktree is removed. The conversation is kept.` : `Pause ${label}?`}{midTurn && ' Claude is mid-turn, and this stops it.'}</div>
+        <button onClick={() => setConfirm(null)}>Cancel</button>
+        <button class={midTurn ? 'danger' : 'primary'} autofocus onClick={() => askCS(confirm)}>{confirm === 'archive' ? 'Archive' : 'Pause'}</button></div>}
       {['released', 'failed'].includes(state.status) && <div class="banner"><div>Claude is not running for this session.</div>
         <button class="primary" onClick={() => { setError(''); post('start') }}>Start it again</button></div>}
-      {watching && row && <div class="banner"><div>{moving || row.moving ? 'Moving…' : row.state === 'needs_you' ? 'Claude is waiting for you in the cs terminal. Continuing here drops that prompt, and Claude has to ask again.' : row.state === 'working' ? 'Claude is working in the cs terminal. Continuing here stops this turn.' : row.state === 'paused' ? 'This session is paused.' : 'This session runs in the cs terminal.'}</div>
-        <button onClick={backToCS}>Show in cs</button>
-        <button class={midTurn ? 'danger' : 'primary'} disabled={!!moving || row.moving || !list.cs} onClick={moveHere}>{midTurn ? 'Stop and continue here' : 'Continue here'}</button></div>}
+      {watching && row && <div class="banner"><div>{doing ? `${doing}…` : row.state === 'needs_you' ? 'Claude is waiting for you in the cs terminal. Continuing here drops that prompt, and Claude has to ask again.' : row.state === 'working' ? 'Claude is working in the cs terminal. Continuing here stops this turn.' : row.state === 'paused' ? 'This session is paused.' : 'This session runs in the cs terminal.'}</div>
+        <button class={midTurn ? 'danger' : 'primary'} disabled={!!doing || !list.cs} onClick={() => askCS('move')}>{midTurn ? 'Stop and continue here' : paused ? 'Resume here' : 'Continue here'}</button></div>}
       {name && !watching && state.status !== 'gone' && <Composer key={name} name={name} busy={open && state.busy} open={open} commands={state.commands ?? []} />}
     </footer>
     </div>

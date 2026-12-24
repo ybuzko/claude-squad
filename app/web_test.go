@@ -188,3 +188,52 @@ func TestWebPageAsksToMoveASession(t *testing.T) {
 	h.handleWebPollDone(webPollDoneMsg{err: webclient.ErrNotRunning, unsent: sent})
 	assert.Equal(t, sent, h.webNotices)
 }
+
+func TestWebPagePausesAndArchives(t *testing.T) {
+	h := newPollHome(t)
+	releases := fakeWebUI(t, h, "c2")
+	want := func(name string, w webclient.Wanted) tea.Cmd {
+		w.Name = name
+		return h.handleWebWanted(w)
+	}
+
+	// In the terminal.
+	live := ticket("TSA-1", session.Running, true)
+	h.list.AddInstance(live)
+	want("TSA-1", webclient.Wanted{Pause: true})
+	assert.False(t, live.Pausing, "not mid-turn unless told to")
+	require.Len(t, h.webNotices, 1)
+	want("TSA-1", webclient.Wanted{Pause: true, Force: true})
+	assert.True(t, live.Pausing)
+	h.webNotices = nil
+	h.handlePauseDone(pauseDoneMsg{instance: live, err: assert.AnError})
+	require.Len(t, h.webNotices, 1, "the page hears of a failure")
+	want("TSA-1", webclient.Wanted{Archive: true, Force: true})
+	assert.True(t, live.Archived)
+
+	// In the web UI: that side ends first.
+	held := inWeb("TSA-2")
+	h.list.AddInstance(held)
+	assert.NotNil(t, want("TSA-2", webclient.Wanted{Pause: true}))
+	assert.True(t, held.Pausing)
+	started := time.Now()
+	msg := h.stopInWeb(held, false, false)().(webStoppedMsg)
+	require.NoError(t, msg.err)
+	require.Len(t, *releases, 1)
+	h.handleWebStopped(msg)
+	assert.False(t, held.InWeb)
+	assert.False(t, held.Pausing)
+	assert.True(t, held.Paused())
+	assert.Equal(t, "c2", held.ClaudeSessionID)
+	assert.True(t, started.Before(h.webReleasedAt[held]), "a list from before then is out of date")
+
+	assert.Nil(t, want("TSA-2", webclient.Wanted{Pause: true}), "already paused")
+	h.handleWebStopped(webStoppedMsg{instance: held, archive: true})
+	assert.True(t, held.Archived)
+
+	stuck := inWeb("TSA-3")
+	h.list.AddInstance(stuck)
+	h.handleWebStopped(webStoppedMsg{instance: stuck, archive: true, err: assert.AnError})
+	assert.True(t, stuck.InWeb)
+	assert.False(t, stuck.Archived)
+}

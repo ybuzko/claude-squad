@@ -57,6 +57,45 @@ function withoutRewound(lines) {
   })
 }
 
+// When someone last said something in each conversation. The file's own time is no use:
+// resuming a session writes to it.
+export class Activity {
+  known = new Map()
+
+  async read(sessionId) {
+    const now = Date.now()
+    let k = this.known.get(sessionId)
+    if (!k?.file) {
+      if (k && now - k.looked < 30_000) return null
+      this.known.set(sessionId, k = { looked: now, file: await findFile(sessionId) })
+      if (!k.file) return null
+    }
+    const s = await stat(k.file).catch(() => null)
+    if (!s) { this.known.delete(sessionId); return null }
+    if (s.mtimeMs !== k.mtime) {
+      k.at = await lastSaid(k.file, s.size) ?? k.at ?? s.mtimeMs
+      k.mtime = s.mtimeMs
+    }
+    return k.at
+  }
+}
+
+async function lastSaid(file, size) {
+  const f = await open(file)
+  try {
+    const length = Math.min(size, 256_000)
+    const { buffer, bytesRead } = await f.read(Buffer.alloc(length), 0, length, size - length)
+    for (const l of buffer.toString('utf8', 0, bytesRead).split('\n').reverse()) {
+      if (!l.includes('"timestamp"')) continue
+      try {
+        const o = JSON.parse(l)
+        if (toMessage(o)) return Date.parse(o.timestamp) || null
+      } catch { /* cut off */ }
+    }
+    return null
+  } finally { await f.close() }
+}
+
 export class Transcript {
   offset = 0
   rest = Buffer.alloc(0)

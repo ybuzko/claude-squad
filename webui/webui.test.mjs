@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { billingProblem, planEnv } from './engine.mjs'
-import { Transcript } from './transcript.mjs'
+import { Activity, Transcript } from './transcript.mjs'
 import { createServer, Sessions } from './server.mjs'
 import { openElsewhere, Session } from './session.mjs'
 
@@ -326,6 +326,10 @@ test('the page lists the sessions of cs, follows one in the terminal, and asks t
   await see('cannot now')
   assert.deepEqual((await ctl('sync', { sessions: [row] })).wanted, [], 'asked once')
 
+  await fetch(`${base}/api/TSA-1/archive`, { method: 'POST', headers })
+  assert.deepEqual((await ctl('sync', { sessions: [row] })).wanted, [{ name: 'TSA-1', archive: true, force: false }])
+  assert.equal((await fetch(`${base}/api/nope/pause`, { method: 'POST', headers })).status, 400)
+
   await ctl('open', { name: 'TSA-1', cwd: tmpdir(), session_id: 'c1' })
   await see('"status":"open"')
   assert.equal(sessions.previews.size, 0)
@@ -357,4 +361,28 @@ test('tool calls between responses fold into one described row', async () => {
 test('a session starts in auto mode unless another was chosen', () => {
   assert.equal(new Session({ name: 'A' }).state.mode, 'auto')
   assert.equal(new Session({ name: 'A', mode: 'default' }).state.mode, 'default')
+})
+
+test('activity is when something was last said, not when the file changed', async (t) => {
+  const said = { ...line('user', 'a', null, 'hi'), timestamp: '2026-01-02T03:04:05.000Z' }
+  const file = conversation(t, 'c7', [said, { ...line('user', 'b', 'a', 'meta', { isMeta: true }), timestamp: '2026-05-05T00:00:00.000Z' }])
+  const activity = new Activity()
+  assert.equal(await activity.read('c7'), Date.parse(said.timestamp))
+  appendFileSync(file, JSON.stringify({ ...line('assistant', 'c', 'a', []), timestamp: '2026-01-02T04:00:00.000Z' }) + '\n')
+  assert.equal(await activity.read('c7'), Date.parse('2026-01-02T04:00:00.000Z'))
+  assert.equal(await activity.read('none'), null)
+})
+
+test('model and effort switch and are remembered', async () => {
+  let now = { model: 'claude-opus', effort: 'medium' }
+  const engine = { start: async () => ({ commands: [], models: [{ value: 'opus', id: 'claude-opus' }, { value: 'sonnet', id: 'claude-sonnet' }],
+    current: async () => now, setModel: async (m) => { now = { ...now, model: `claude-${m}` } }, setEffort: async (effort) => { now = { ...now, effort } } }) }
+  const session = new Session({ name: 'A', cwd: tmpdir(), engine, elsewhere: async () => null })
+  await session.open()
+  await until(() => session.state.model === 'claude-opus')
+  await session.setModel('sonnet')
+  await session.setEffort('low')
+  assert.deepEqual([session.state.model, session.state.effort, session.spec.model, session.spec.effort], ['claude-sonnet', 'low', 'sonnet', 'low'])
+  await assert.rejects(session.setModel('gpt'), /Unknown model/)
+  await assert.rejects(session.setEffort('huge'), /Unknown effort/)
 })

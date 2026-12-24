@@ -144,9 +144,13 @@ type Notice struct {
 // Wanted is what the user did in the page that cs has to act on.
 type Wanted struct {
 	Name string `json:"name"`
-	// Move asks for the session to be moved to the web UI, with Force even mid-turn.
+	// Move asks for the session to be moved to the web UI. Force is for all of these:
+	// even mid-turn.
 	Move  bool `json:"move"`
 	Force bool `json:"force"`
+	// Pause and Archive are the buttons of that name, for a session on either side.
+	Pause   bool `json:"pause"`
+	Archive bool `json:"archive"`
 	// Seen means the user opened the session in the page.
 	Seen bool `json:"seen"`
 }

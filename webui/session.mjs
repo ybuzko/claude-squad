@@ -9,6 +9,7 @@ import * as sdkEngine from './engine.mjs'
 import { runShell, shellNote } from './shell.mjs'
 
 export const MODES = ['default', 'acceptEdits', 'plan', 'auto']
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 export class UserError extends Error {}
 
@@ -47,7 +48,7 @@ export class Session {
   events = []
   listeners = new Set()
   partial = ''
-  state = { busy: false, status: 'starting', mode: 'auto', sessionId: null, model: null, plan: null, commands: [], cwd: '' }
+  state = { busy: false, status: 'starting', mode: 'auto', sessionId: null, model: null, effort: null, models: [], plan: null, commands: [], cwd: '' }
   asks = new Map()
   shells = new Map()
   notes = []
@@ -86,7 +87,7 @@ export class Session {
         await this.loadHistory()
       }
       this.handle = await this.engine.start({
-        cwd: this.state.cwd, claudePath: this.claudePath, model: this.spec.model, append: this.spec.append, env: this.spec.env,
+        cwd: this.state.cwd, claudePath: this.claudePath, model: this.spec.model, effort: this.spec.effort, append: this.spec.append, env: this.spec.env,
         mode: this.state.mode, resume: this.state.sessionId ?? undefined,
         onMessage: (m) => this.onMessage(m),
         onPermission: (tool, input, opts) => this.onPermission(tool, input, opts),
@@ -97,9 +98,18 @@ export class Session {
       throw err
     }
     this.patch({
-      status: 'open', plan: this.handle.plan,
+      status: 'open', plan: this.handle.plan, models: this.handle.models ?? [],
       commands: this.handle.commands.map(({ name, description }) => ({ name, description: (description ?? '').slice(0, 160) })),
     })
+    this.readModel()
+  }
+
+  // The model and effort can also change by /model or a fallback, so Claude is asked.
+  async readModel() {
+    try {
+      const now = await this.handle.current?.()
+      if (now && (now.model !== this.state.model || now.effort !== this.state.effort)) this.patch(now)
+    } catch (err) { console.error('reading the model:', err.message) }
   }
 
   async loadHistory() {
@@ -164,6 +174,7 @@ export class Session {
         else if (m.is_error || m.subtype !== 'success') this.emit('error', { text: m.errors?.join('\n') || m.result || m.subtype })
         this.interrupted = false
         this.busy(false)
+        this.readModel()
         for (const done of this.onIdle?.splice(0) ?? []) done()
     }
   }
@@ -290,6 +301,22 @@ export class Session {
     if (!MODES.includes(mode)) throw new UserError('Unknown mode.')
     await this.handle.setMode(mode)
     this.patch({ mode })
+  }
+
+  async setModel(model) {
+    this.requireOpen()
+    if (!this.state.models.some((m) => m.value === model)) throw new UserError('Unknown model.')
+    await this.handle.setModel(model)
+    this.spec.model = model
+    await this.readModel()
+  }
+
+  async setEffort(effort) {
+    this.requireOpen()
+    if (!EFFORTS.includes(effort)) throw new UserError('Unknown effort level.')
+    await this.handle.setEffort(effort)
+    this.spec.effort = effort
+    await this.readModel()
   }
 
   // Ends the web side so the conversation can continue in a terminal. force does so

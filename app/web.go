@@ -71,9 +71,19 @@ type webReturnedMsg struct {
 	err       error
 }
 
+// webStoppedMsg reports the end of the web side of a session that was paused or archived
+// from the page.
+type webStoppedMsg struct {
+	instance  *session.Instance
+	archive   bool
+	sessionID string
+	err       error
+}
+
 type webPollTickMsg struct{}
 
 type webPollDoneMsg struct {
+	started  time.Time
 	sessions []webclient.Session
 	wanted   []webclient.Wanted
 	// unsent are the notices of a sync that failed.
@@ -224,6 +234,9 @@ func (m *home) handleWebBrowser(msg webBrowserMsg) tea.Cmd {
 
 // webNotice shows text in the pages, with the next sync.
 func (m *home) webNotice(inst *session.Instance, text string) {
+	if m.web == nil {
+		return
+	}
 	m.webNotices = append(m.webNotices, webclient.Notice{Name: inst.Title, Text: text})
 }
 
@@ -274,7 +287,8 @@ func (m *home) handleWebWanted(w webclient.Wanted) tea.Cmd {
 		}
 		m.noteReviewOpened(inst)
 	}
-	if !w.Move || inst.InWeb {
+	stop := w.Pause || w.Archive
+	if !stop && (!w.Move || inst.InWeb) || w.Pause && !w.Archive && inst.Paused() && !inst.InWeb {
 		return nil
 	}
 	switch {
@@ -282,14 +296,78 @@ func (m *home) handleWebWanted(w webclient.Wanted) tea.Cmd {
 		m.webNotice(inst, "cs is busy with this session. Try again in a moment.")
 	case inst.Attached():
 		m.webNotice(inst, "This session is open in the cs terminal. Close it there first (ctrl-q).")
-	case inst.ClaudeSessionID == "":
+	case inst.InWeb:
+		return tea.Batch(m.stopInWeb(inst, w.Archive, w.Force), m.instanceChanged())
+	case !stop && inst.ClaudeSessionID == "":
 		m.webNotice(inst, "This session has no conversation yet.")
 	case !w.Force && (inst.Status == session.Running || inst.Status == session.Blocked):
-		m.webNotice(inst, "Claude is in the middle of a turn. Moving it now would stop it.")
+		m.webNotice(inst, "Claude is in the middle of a turn. This would stop it.")
+	case w.Archive:
+		return tea.Batch(m.archiveSession(inst, archiveFromPage, false), m.instanceChanged())
+	case w.Pause:
+		return tea.Batch(m.pauseInBackground(inst, "Pause in the page"), m.instanceChanged())
 	default:
 		return tea.Batch(m.moveToWeb(inst, true), m.instanceChanged())
 	}
 	return nil
+}
+
+const archiveFromPage = "Archive in the page"
+
+// stopInWeb ends the web side of a session, which leaves it paused in cs, and then
+// archives it if asked to.
+func (m *home) stopInWeb(inst *session.Instance, archive, force bool) tea.Cmd {
+	reason := "Pause in the page"
+	if archive {
+		reason = archiveFromPage
+	}
+	log.InfoLog.Printf("%s: ending its web side (%s)", inst.Title, reason)
+	inst.Pausing = true
+	web := m.web
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
+		defer cancel()
+		msg := webStoppedMsg{instance: inst, archive: archive}
+		msg.sessionID, msg.err = web.client.Release(ctx, inst.Title, force)
+		if errors.Is(msg.err, webclient.ErrNotRunning) {
+			msg.err = nil
+		}
+		if msg.err == nil {
+			msg.err = session.WaitConversationFree(inst.ClaudeSessionID, 15*time.Second)
+		}
+		return msg
+	}
+}
+
+func (m *home) handleWebStopped(msg webStoppedMsg) tea.Cmd {
+	inst := msg.instance
+	inst.Pausing = false
+	if msg.err != nil {
+		m.webNotice(inst, msg.err.Error())
+		return tea.Batch(m.handleError(fmt.Errorf("stopping %s in the web UI: %w", inst.Title, msg.err)), m.instanceChanged())
+	}
+	m.leftWeb(inst)
+	if msg.sessionID != "" {
+		inst.ClaudeSessionID = msg.sessionID
+	}
+	log.InfoLog.Printf("%s: paused", inst.Title)
+	if msg.archive {
+		return tea.Batch(m.archiveSession(inst, archiveFromPage, false), m.instanceChanged())
+	}
+	cmds := []tea.Cmd{m.instanceChanged()}
+	if err := m.saveInstances(); err != nil {
+		cmds = append(cmds, m.handleError(err))
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *home) leftWeb(inst *session.Instance) {
+	inst.InWeb = false
+	inst.WebState = ""
+	if m.webReleasedAt == nil {
+		m.webReleasedAt = map[*session.Instance]time.Time{}
+	}
+	m.webReleasedAt[inst] = time.Now()
 }
 
 // resumeFree resumes a session once nothing else has its conversation open.
@@ -334,8 +412,7 @@ func (m *home) bringBackFromWeb(inst *session.Instance, fromPage bool) tea.Cmd {
 func (m *home) handleWebReturned(msg webReturnedMsg) tea.Cmd {
 	inst := msg.instance
 	if msg.released {
-		inst.InWeb = false
-		inst.WebState = ""
+		m.leftWeb(inst)
 	} else {
 		inst.Restoring = false
 		return tea.Batch(m.handleError(fmt.Errorf("bringing %s back: %w", inst.Title, msg.err)), m.instanceChanged())
@@ -361,6 +438,7 @@ func (m *home) scheduleWebPollCmd() tea.Cmd {
 func (m *home) runWebPollCmd() tea.Cmd {
 	web, notices, start := m.web, m.webNotices, !m.webStarted
 	m.webNotices, m.webStarted = nil, true
+	started := time.Now()
 	instances := m.list.GetInstances()
 	rows := make([]webclient.Row, len(instances))
 	for k, inst := range instances {
@@ -378,7 +456,7 @@ func (m *home) runWebPollCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
 		defer cancel()
 		sessions, wanted, err := web.client.Sync(ctx, rows, notices)
-		msg := webPollDoneMsg{sessions: sessions, wanted: wanted, err: err}
+		msg := webPollDoneMsg{started: started, sessions: sessions, wanted: wanted, err: err}
 		if err != nil {
 			msg.unsent = notices
 		}
@@ -409,7 +487,7 @@ func (m *home) handleWebPollDone(msg webPollDoneMsg) tea.Cmd {
 			continue
 		}
 		s, ok := held[inst.Title]
-		if ok && !inst.InWeb && inst.Paused() && inst.HasWorktree() {
+		if ok && !inst.InWeb && inst.Paused() && inst.HasWorktree() && !msg.started.Before(m.webReleasedAt[inst]) {
 			// Handed over by an earlier cs that did not get to save it.
 			log.InfoLog.Printf("%s: the web UI has it; marking it", inst.Title)
 			inst.InWeb = true
