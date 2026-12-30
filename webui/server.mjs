@@ -46,6 +46,8 @@ export class Sessions {
   previews = new Map()
   // What cs last sent: its session list, in its order.
   rows = []
+  // Its archived sessions, null until it has sent them.
+  archive = null
   syncedAt = 0
   wanted = new Map()
   saving = Promise.resolve()
@@ -126,8 +128,9 @@ export class Sessions {
 
   // cs calls this every second with its list; it gets back what the server holds and
   // what the user asked for in a page.
-  sync({ sessions = [], notices = [] }) {
+  sync({ sessions = [], archive, notices = [] }) {
     this.rows = sessions
+    if (archive) { this.archive = archive; this.tell(this.archiveView()) }
     this.syncedAt = Date.now()
     clearTimeout(this.csGone)
     this.csGone = setTimeout(() => this.changed(), 5100)
@@ -135,7 +138,7 @@ export class Sessions {
     for (const n of notices) this.tell({ type: 'notice', name: n.name, text: n.text })
     for (const [name, { session }] of this.previews) {
       // Paused and resumed, or cleared: a preview follows the conversation cs has now.
-      const row = sessions.find((r) => r.name === name)
+      const row = this.row(name)
       if (row && row.session_id !== session.state.sessionId) { this.dropPreview(name); this.moved(name) }
     }
     for (const w of this.watchers) if (w.name) w.follow()
@@ -143,8 +146,11 @@ export class Sessions {
     this.readActivity()
     const wanted = [...this.wanted].map(([name, w]) => ({ name, ...w }))
     this.wanted.clear()
-    return { sessions: this.list(), wanted }
+    return { sessions: this.list(), wanted, need_archive: !this.archive }
   }
+  row(name) { return this.rows.find((r) => r.name === name) ?? this.archived(name) }
+  archived(name) { return this.archive?.find((r) => r.name === name) }
+  archiveView() { return { type: 'archive', rows: this.archive.map(({ session_id, cwd, ...row }) => row) } }
   async readActivity() {
     if (this.reading) return
     this.reading = true
@@ -188,7 +194,7 @@ export class Sessions {
   target(name) {
     const held = this.byName.get(name)
     if (held) { this.dropPreview(name); return held }
-    const row = this.rows.find((r) => r.name === name)
+    const row = this.row(name)
     if (!row) return null
     let p = this.previews.get(name)
     if (!p) {
@@ -210,6 +216,7 @@ export class Sessions {
   list() {
     return [...this.byName.values()].map(({ spec, state, asks }) => ({
       name: spec.name, status: state.status, busy: state.busy, waiting: asks.size > 0, session_id: state.sessionId,
+      viewed: [...this.watchers].some((w) => w.name === spec.name && w.visible),
     }))
   }
 }
@@ -233,7 +240,7 @@ const actions = {
 }
 
 // What only cs can do; it asks for these on its next sync.
-const forCS = { move: 'move sessions here', pause: 'pause sessions', archive: 'archive sessions' }
+const forCS = { move: 'move sessions here', pause: 'pause sessions', archive: 'archive sessions', restore: 'restore sessions' }
 
 // Runs each request id once: a retry whose first try did arrive gets the same outcome.
 function once() {
@@ -304,12 +311,17 @@ export function createServer(sessions, token) {
       const session = sessions.byName.get(name)
       if (req.method === 'POST') {
         if (req.headers.origin !== `http://${req.headers.host}`) return reply(403, 'Wrong origin')
+        if (area === 'api' && action === 'visible') {
+          const { tab, visible } = await readJSON(req)
+          for (const w of sessions.watchers) if (w.tab === tab) w.visible = !!visible
+          return json(200, { ok: true })
+        }
         if (area !== 'api' || !Object.hasOwn(forCS, action ?? '') && !Object.hasOwn(actions, action ?? '')) return reply(404)
         const body = await readJSON(req)
         if (Object.hasOwn(forCS, action)) {
           if (action === 'move' && session) return json(200, { ok: true })
           if (!sessions.csRuns()) throw new UserError(`cs is not running. Start it to ${forCS[action]}.`)
-          if (!sessions.rows.some((r) => r.name === name)) throw new UserError('cs does not have this session.')
+          if (!(action === 'restore' ? sessions.archived(name) : sessions.rows.some((r) => r.name === name))) throw new UserError('cs does not have this session.')
           sessions.want(name, { [action]: true, force: !!body.force })
           return json(200, { ok: true })
         }
@@ -318,7 +330,7 @@ export function createServer(sessions, token) {
         return json(200, { ok: true })
       }
       if (req.method !== 'GET') return reply(405)
-      if (area === 'api' && action === 'events') return stream(sessions, name, req, res)
+      if (area === 'api' && action === 'events') return stream(sessions, name, url.searchParams, req, res)
       if (url.pathname === '/' || area === 's' && name && !action) {
         return reply(200, await readFile(path.join(HERE, 'src/index.html')), { 'content-type': 'text/html; charset=utf-8', 'set-cookie': signIn })
       }
@@ -337,12 +349,14 @@ export function createServer(sessions, token) {
 
 // Follows the session of that name, also when it leaves and comes back. Always replays
 // from the start; the page swaps its list in one go.
-function stream(sessions, name, req, res) {
+function stream(sessions, name, query, req, res) {
   res.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream' })
   const write = (e) => res.write(`data: ${JSON.stringify(e)}\n\n`)
   let session
   const watcher = {
     name, write,
+    // cs does not archive a session by itself while a tab in view shows it.
+    tab: query.get('tab'), visible: query.get('visible') !== '0',
     follow() {
       const next = sessions.target(name)
       if (next === session) return
@@ -355,6 +369,7 @@ function stream(sessions, name, req, res) {
   }
   sessions.watchers.add(watcher)
   write(sessions.view())
+  if (sessions.archive) write(sessions.archiveView())
   if (name) {
     watcher.follow()
     sessions.want(name, { seen: true })

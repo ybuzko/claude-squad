@@ -333,11 +333,41 @@ test('the page lists the sessions of cs, follows one in the terminal, and asks t
   await ctl('open', { name: 'TSA-1', cwd: tmpdir(), session_id: 'c1' })
   await see('"status":"open"')
   assert.equal(sessions.previews.size, 0)
+  const viewed = async () => (await ctl('sync', { sessions: [row] })).sessions[0].viewed
+  assert.equal(await viewed(), true)
   assert.deepEqual([sessions.view().rows[0].web, sessions.view().rows[0].state], [true, 'idle'])
   await ctl('release', { name: 'TSA-1' })
   await see('"status":"terminal"')
   await reader.cancel()
   await until(() => sessions.previews.size === 0)
+})
+
+test('the page shows archived sessions and restores them', async (t) => {
+  conversation(t, 'c2', [line('user', 'a', null, 'old talk')])
+  const sessions = new Sessions({ file: null, engine: {}, elsewhere: async () => null })
+  const server = createServer(sessions, 'tok')
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const base = `http://127.0.0.1:${server.address().port}`
+  const headers = { origin: base, cookie: `cs_webui_${server.address().port}=tok` }
+  const old = { name: 'TSA-2', id: 'TSA-2', title: 'Old', state: 'archived', updated: 5, session_id: 'c2', cwd: '/gone' }
+  assert.equal(sessions.sync({ sessions: [] }).need_archive, true)
+  assert.equal(sessions.sync({ sessions: [], archive: [old] }).need_archive, false)
+  assert.equal(sessions.sync({ sessions: [] }).need_archive, false)
+
+  const tab = await fetch(`${base}/api/TSA-2/events?tab=x&visible=1`, { headers })
+  const reader = tab.body.pipeThrough(new TextDecoderStream()).getReader()
+  let got = ''
+  while (!got.includes('old talk')) got += (await reader.read()).value
+  assert.match(got, /"type":"archive","rows":\[\{"name":"TSA-2"/)
+  assert.doesNotMatch(got, /\/gone.*"type":"archive"/)
+  const post = (action, body) => fetch(`${base}/api/TSA-2/${action}`, { method: 'POST', headers, body: JSON.stringify(body ?? {}) })
+  await post('visible', { tab: 'x', visible: false })
+  assert.equal([...sessions.watchers][0].visible, false)
+  assert.equal((await post('move')).status, 400, 'an archived one is restored, not moved')
+  assert.equal((await post('restore')).status, 200)
+  assert.deepEqual(sessions.sync({ sessions: [] }).wanted, [{ name: 'TSA-2', seen: true, restore: true, force: false }])
+  await reader.cancel()
 })
 
 test('tool calls between responses fold into one described row', async () => {

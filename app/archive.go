@@ -89,6 +89,7 @@ func (m *home) archiveSession(inst *session.Instance, reason string, auto bool) 
 	inst.Archived = true
 	inst.ArchivedAt = time.Now()
 	inst.ForReview = false
+	inst.Pausing = true // until its worktree is gone
 	if auto {
 		inst.InView = false
 	}
@@ -107,16 +108,28 @@ func (m *home) archiveSession(inst *session.Instance, reason string, auto bool) 
 	return tea.Batch(cmds...)
 }
 
-// restoreSession moves an archived session back into the active list and resumes it in
-// the background (see resumeInBackground). reason goes to the log.
-func (m *home) restoreSession(inst *session.Instance, prompt, reason string) tea.Cmd {
+// autoArchive archives a session whose work is over. One in the web UI ends there first.
+func (m *home) autoArchive(inst *session.Instance, reason string) tea.Cmd {
+	if inst.InWeb {
+		return m.stopInWeb(inst, webStop{reason: reason, archive: true, auto: true})
+	}
+	return m.archiveSession(inst, reason, true)
+}
+
+// unarchive moves an archived session back into the active list, still paused.
+func (m *home) unarchive(inst *session.Instance) {
 	m.archive.Remove(inst)
 	inst.Archived = false
 	inst.ArchivedAt = time.Time{}
 	// The resume prompt has it re-read the ticket, comments included.
 	inst.LinearSeenAt = time.Now()
 	m.list.AddInstance(inst)()
+}
 
+// restoreSession moves an archived session back into the active list and resumes it in
+// the background (see resumeInBackground). reason goes to the log.
+func (m *home) restoreSession(inst *session.Instance, prompt, reason string) tea.Cmd {
+	m.unarchive(inst)
 	var cmds []tea.Cmd
 	if err := m.saveInstances(); err != nil {
 		cmds = append(cmds, m.handleError(err))
@@ -173,6 +186,7 @@ func (m *home) handlePauseDone(msg pauseDoneMsg) tea.Cmd {
 }
 
 func (m *home) handleSessionArchived(msg sessionArchivedMsg) tea.Cmd {
+	msg.instance.Pausing = false
 	var cmds []tea.Cmd
 	if msg.err != nil {
 		// Stop refuses to go on when it cannot commit the worktree, so the session may
@@ -335,7 +349,7 @@ func (m *home) handleArchiveKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.instanceChanged()
 	case keys.KeyResume:
-		if selected == nil {
+		if selected == nil || selected.Pausing {
 			return m, nil
 		}
 		reopen(selected)
@@ -344,7 +358,7 @@ func (m *home) handleArchiveKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.list.SelectInstance(selected)
 		return m, tea.Batch(restore, m.toggleArchive())
 	case keys.KeyKill:
-		if selected == nil {
+		if selected == nil || selected.Pausing {
 			return m, nil
 		}
 		message := fmt.Sprintf("[!] Permanently delete '%s'? Its branch and record go; the Claude transcript stays on disk.", selected.Title)

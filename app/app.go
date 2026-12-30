@@ -130,6 +130,8 @@ type home struct {
 	// webNotices wait for the next sync with the web UI server. webStarted is set once cs
 	// has made sure that server runs.
 	webNotices []webclient.Notice
+	// webArchive is the archive list that server has, as JSON.
+	webArchive string
 	webStarted bool
 	// webReleasedAt is when a session left the web UI, to tell a list the server sent
 	// before that from a later one.

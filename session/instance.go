@@ -117,8 +117,10 @@ type Instance struct {
 	Restoring bool
 	// InWeb is true while the session is open in the web UI; see web.go. WebState is
 	// what it is doing there (not persisted).
-	InWeb    bool
-	WebState string
+	InWeb bool
+	// WebViewed is true while a browser tab in view shows the session.
+	WebViewed bool
+	WebState  string
 	// Pausing is true while Stop runs in the background for `p`. Not persisted.
 	Pausing bool
 	// diffSched throttles diff-stat refreshes; see diff_schedule.go.

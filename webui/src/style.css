@@ -32,9 +32,11 @@ nav { flex: 1; overflow-y: auto; padding: 6px } nav p { padding: 0 10px; font-si
 .working .state { background: none; border: 2px solid var(--accent); border-right-color: transparent; animation: spin 1s linear infinite }
 .paused .state { background: none; border-radius: 0; width: 7px; border: solid var(--dim); border-width: 0 2px }
 .stopped .state { background: none; border: 2px solid var(--dim) }
+.archived b { font-weight: 500 } .archived .state { background: none; border-radius: 1px; height: 7px; margin-top: 7px; border: 1.5px solid var(--dim) }
 .done .state { background: none; border-radius: 0; width: 6px; height: 10px; margin: 4px 0 0 2px; border: solid var(--dim); border-width: 0 2px 2px 0; transform: rotate(40deg) }
 @keyframes spin { to { transform: rotate(1turn) } }
-.sorts { display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: var(--bg) }
+.side-row { display: flex; gap: 8px } .side-row .icon { flex: none; width: 30px; padding: 0; display: grid; place-items: center; color: var(--dim) } .side-row [aria-pressed=true].icon { color: var(--on-brand); background: var(--brand); border-color: var(--brand) }
+.sorts { flex: 1; min-width: 0; display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: var(--bg) }
 .sorts button { flex: 1; min-width: 0; padding: 2px 4px; border-color: transparent; background: none; color: var(--dim); white-space: nowrap } .sorts .on { background: var(--user); color: var(--text); font-weight: 600 }
 .resizer { position: absolute; inset: 0 -4px 0 auto; width: 8px; z-index: 1; cursor: col-resize; touch-action: none }
 .resizer:hover, .resizer:active { background: linear-gradient(to right, transparent 3px, var(--brand) 3px 5px, transparent 5px) }

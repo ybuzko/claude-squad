@@ -267,7 +267,7 @@ func (m *home) handleReviewPollDone(msg reviewPollDoneMsg) tea.Cmd {
 
 	for _, inst := range append([]*session.Instance{}, m.list.GetInstances()...) {
 		if m.reviewFinished(inst, time.Now()) {
-			cmds = append(cmds, m.archiveSession(inst, "its reviewed PRs are closed and the review was opened", true),
+			cmds = append(cmds, m.autoArchive(inst, "its reviewed PRs are closed and the review was opened"),
 				m.instanceChanged())
 		}
 	}
@@ -296,7 +296,7 @@ func (m *home) deliveryRoom() int {
 // reviewFinished reports whether inst was here only to review PRs that are all closed
 // by now, and the user has opened it since and left it alone for a while.
 func (m *home) reviewFinished(inst *session.Instance, now time.Time) bool {
-	if !inst.ForReview || inst.InView || isBusy(inst) || m.delivering[inst] || inst.InWeb {
+	if !inst.ForReview || inst.InView || isBusy(inst) || m.delivering[inst] || webBusy(inst) {
 		return false
 	}
 	if _, starting := m.reviews.inflight[inst]; starting {

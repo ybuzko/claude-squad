@@ -29,6 +29,8 @@ type Session struct {
 	Waiting bool `json:"waiting"`
 	// SessionID is the Claude conversation; /clear in the page changes it.
 	SessionID string `json:"session_id"`
+	// Viewed means a browser tab in view shows it.
+	Viewed bool `json:"viewed"`
 }
 
 const (
@@ -122,7 +124,9 @@ type Row struct {
 	ReviewPR    int    `json:"review_pr,omitempty"`
 	News        bool   `json:"news,omitempty"`
 	// Moving means cs is moving, resuming or pausing it.
-	Moving    bool   `json:"moving,omitempty"`
+	Moving bool `json:"moving,omitempty"`
+	// Updated is when an archived session was archived, in Unix milliseconds.
+	Updated   int64  `json:"updated,omitempty"`
 	SessionID string `json:"session_id"`
 	Cwd       string `json:"cwd"`
 }
@@ -133,6 +137,7 @@ const (
 	RowIdle     = "idle"
 	RowPaused   = "paused"
 	RowDone     = "done"
+	RowArchived = "archived"
 )
 
 // Notice is something to tell the page about a session.
@@ -151,25 +156,38 @@ type Wanted struct {
 	// Pause and Archive are the buttons of that name, for a session on either side.
 	Pause   bool `json:"pause"`
 	Archive bool `json:"archive"`
+	// Restore asks for an archived session back, in the web UI.
+	Restore bool `json:"restore"`
 	// Seen means the user opened the session in the page.
 	Seen bool `json:"seen"`
 }
 
-// Sync sends the session list and returns the sessions the server holds and what the
-// user asked for since the last call.
-func (c *Client) Sync(ctx context.Context, rows []Row, notices []Notice) ([]Session, []Wanted, error) {
-	var out struct {
-		Sessions []Session `json:"sessions"`
-		Wanted   []Wanted  `json:"wanted"`
-	}
+// Synced is what the server answers to Sync.
+type Synced struct {
+	// Sessions are those the server holds, Wanted what the user asked for since the
+	// last call.
+	Sessions []Session `json:"sessions"`
+	Wanted   []Wanted  `json:"wanted"`
+	// NeedArchive means the server has no archive list, e.g. after a restart.
+	NeedArchive bool `json:"need_archive"`
+}
+
+// Sync sends the session list. archive is the list of archived sessions, nil when it has
+// not changed since it was last sent.
+func (c *Client) Sync(ctx context.Context, rows, archive []Row, notices []Notice) (Synced, error) {
+	var out Synced
 	if rows == nil {
 		rows = []Row{}
 	}
 	if notices == nil {
 		notices = []Notice{}
 	}
-	err := c.call(ctx, http.MethodPost, "sync", map[string]any{"sessions": rows, "notices": notices}, &out)
-	return out.Sessions, out.Wanted, err
+	body := map[string]any{"sessions": rows, "notices": notices}
+	if archive != nil {
+		body["archive"] = archive
+	}
+	err := c.call(ctx, http.MethodPost, "sync", body, &out)
+	return out, err
 }
 
 // Sessions lists what the server holds.

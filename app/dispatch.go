@@ -164,7 +164,7 @@ func (m *home) handlePollDone(msg linearPollDoneMsg) tea.Cmd {
 	plan := planView(msg.view, m.list.GetInstances(), m.archive.GetInstances())
 	persist = persist || plan.changed
 	for _, inst := range plan.archive {
-		cmds = append(cmds, m.archiveSession(inst, leftViewReason(inst, msg.live), true))
+		cmds = append(cmds, m.autoArchive(inst, leftViewReason(inst, msg.live)))
 	}
 	if len(plan.archive) > 0 {
 		cmds = append(cmds, m.instanceChanged())
@@ -493,8 +493,7 @@ func planView(view []linear.Issue, active, archived []*session.Instance) viewPla
 			inst.InView = true
 			plan.changed = true
 		case !present && inst.InView:
-			// One in the web UI is archived once it is back.
-			if !isBusy(inst) && !inst.InWeb {
+			if !isBusy(inst) && !webBusy(inst) {
 				plan.archive = append(plan.archive, inst)
 			}
 		}

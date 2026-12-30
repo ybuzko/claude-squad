@@ -390,6 +390,10 @@ only the process running Claude changes, and only one ever has the conversation 
 - **Pause, resume and archive** have buttons in the page, for sessions on either side.
   The server passes them to cs with the next sync; for a session in the browser cs ends
   that side first (`stopInWeb`). They need confirming mid-turn, archiving always.
+- **The archive** replaces the list with the icon next to the sort buttons. cs sends it only
+  when it changed. An archived conversation is shown read-only from its transcript;
+  Restore sets the worktree up again and opens the session in the browser (in the
+  terminal if cs knows no conversation for it).
 - **Model and effort** are switched for the browser session only and kept over a server
   restart. No settings file changes, and the terminal does not take them over.
 - **Look:** dark only, from `LOOP_BRAND_COLORS` in the backend repo and the deck template
@@ -401,8 +405,10 @@ only the process running Claude changes, and only one ever has the conversation 
   resumes in tmux.
 - **While out** the session is `Paused` with `in_web` set. The row shows `web:` and what it
   is doing there (polled every second), enter opens the browser, `p` and `D` refuse, and the
-  pollers do not resume, type into or archive it. Queued messages, ticket comments and PR
-  news wait until it is back. No desktop notifications for it yet.
+  pollers do not resume or type into it. Queued messages, ticket comments and PR
+  news wait until it is back. No desktop notifications for it yet. When its ticket leaves
+  the view it is archived like any other (`autoArchive`), unless it is mid-turn, waits for
+  an answer, runs a `!` command, or is on screen in a browser tab (`webBusy`).
 - **Back:** `w`, or "Back to cs" in the page. The page opens `cs-focus:<title>`, as a
   clicked toast does, which brings the cs window forward; cs sees the session marked
   returned, resumes it and attaches to it (unless you have another session open).

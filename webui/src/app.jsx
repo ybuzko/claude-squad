@@ -42,6 +42,7 @@ async function post(action, body = {}) {
 
 let view = emptyView(), state = {}, partial = '', online = false
 let list = { cs: false, rows: [] }
+let archive = null // the archived sessions, once cs has sent them
 let source, timer
 let redraw = () => {}, queued = false
 const draw = () => {
@@ -50,10 +51,11 @@ const draw = () => {
   const run = () => { if (queued) { queued = false; redraw() } }
   document.hidden ? setTimeout(run, 200) : requestAnimationFrame(run)
 }
+const TAB = crypto.randomUUID()
 function disconnect() { clearTimeout(timer); source?.close() }
 function connect() {
   disconnect()
-  const es = source = new EventSource(apiPath('events'))
+  const es = source = new EventSource(`${apiPath('events')}?tab=${TAB}&visible=${document.hidden ? 0 : 1}`)
   const again = (ms) => { clearTimeout(timer); timer = setTimeout(() => { online = false; draw(); connect() }, ms) }
   again(5000)
   es.onmessage = ({ data }) => {
@@ -61,6 +63,7 @@ function connect() {
     const e = JSON.parse(data)
     if (e.type === 'ping') return
     if (e.type === 'sessions') { list = e; if (!name) online = true; return draw() }
+    if (e.type === 'archive') { archive = e.rows; return draw() }
     if (e.type === 'notice') { if (e.name === name) { pending = null; showError(e.text) } return draw() }
     if (e.type === 'snapshot') {
       view = emptyView(); state = e.state; partial = e.partial; online = true
@@ -93,10 +96,20 @@ addEventListener('popstate', () => go(nameInURL(), false))
 
 // A browser allows six connections to one host, and every tab keeps one open. So a tab
 // in the background lets go of its own when another one opens or comes forward.
+// cs keeps a session whose ticket is done in the list for as long as it is on screen.
+async function tellVisible() {
+  for (let k = 0; k < 3; k++) {
+    try {
+      await fetch(apiPath('visible'), { method: 'POST', body: JSON.stringify({ tab: TAB, visible: !document.hidden }), signal: AbortSignal.timeout(2500) })
+      return
+    } catch { /* the relay dropped it */ }
+  }
+}
 const tabs = new BroadcastChannel('cs-webui')
 let asleep = false
 tabs.onmessage = () => { if (document.hidden && !asleep) { asleep = true; disconnect() } }
 document.addEventListener('visibilitychange', () => {
+  tellVisible()
   if (document.hidden) return
   tabs.postMessage('here')
   if (asleep) { asleep = false; connect() }
@@ -308,7 +321,7 @@ function Composer({ name, busy, open, commands }) {
 
 // ---- session list
 
-const STATES = { working: 'Working', needs_you: 'Needs you', idle: 'Idle', paused: 'Paused', done: 'Done', stopped: 'Not running' }
+const STATES = { working: 'Working', needs_you: 'Needs you', idle: 'Idle', paused: 'Paused', done: 'Done', stopped: 'Not running', archived: 'Archived' }
 const due = (d) => {
   const [y, m, day] = d.split('-').map(Number)
   return `due ${m}/${day}${y === new Date().getFullYear() ? '' : `/${y % 100}`}`
@@ -331,13 +344,21 @@ const SessionRow = memo(({ row, on, age }) => <a class={`sess ${row.state} ${on 
 // Status is the order cs has: what works or waits for you first.
 const SORTS = { status: 'Status', name: 'Name', updated: 'Updated' }
 let sort = saved.get('sort', { by: 'status', up: true })
+// The archive in place of the sessions. It has no states to sort by.
+let inArchive = false
+let archiveSort = { by: 'updated', up: false }
+const sorting = () => inArchive ? archiveSort : sort
+function showArchive(on) { inArchive = on; order = []; draw() }
 function sortBy(by) {
-  sort = by === sort.by ? { by, up: by === 'status' || !sort.up } : { by, up: by !== 'updated' }
-  saved.set('sort', sort)
+  const now = sorting()
+  const next = by === now.by ? { by, up: by === 'status' || !now.up } : { by, up: by !== 'updated' }
+  if (inArchive) archiveSort = next
+  else saved.set('sort', sort = next)
   order = []
   draw()
 }
 function sorted(rows) {
+  const sort = sorting()
   if (sort.by === 'status') return rows
   const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
   const byName = (a, b) => names.compare(a.id, b.id)
@@ -351,9 +372,10 @@ function sorted(rows) {
 // not move away from under a click.
 let order = [], hovering = false
 function ordered() {
-  if (!hovering || !order.length) order = sorted(list.rows).map((r) => r.name)
+  const rows = inArchive ? archive ?? [] : list.rows
+  if (!hovering || !order.length) order = sorted(rows).map((r) => r.name)
   const at = new Map(order.map((n, i) => [n, i]))
-  return [...list.rows].sort((a, b) => (at.get(a.name) ?? 1e9) - (at.get(b.name) ?? 1e9))
+  return [...rows].sort((a, b) => (at.get(a.name) ?? 1e9) - (at.get(b.name) ?? 1e9))
 }
 
 const WIDTH = { min: 200, max: 640, usual: 310 }
@@ -373,6 +395,7 @@ function Sidebar({ visible, onPick }) {
   const nav = useRef()
   const words = filter.toLowerCase().split(/\s+/).filter(Boolean)
   const rows = ordered().filter((r) => { const text = `${r.id} ${r.title} ${r.ticket_state ?? ''} ${STATES[r.state]}`.toLowerCase(); return words.every((w) => text.includes(w)) })
+  const sort = sorting()
   const count = (s) => list.rows.filter((r) => r.state === s).length
   useEffect(() => {
     const onKey = (e) => {
@@ -389,21 +412,25 @@ function Sidebar({ visible, onPick }) {
   }, [])
   return <aside class={visible ? 'visible' : ''} style={{ width: `${width}px` }}>
     <div class="side-top">
-      <div class="counts"><b>Sessions</b> <span class="grow" />{count('needs_you') > 0 && <span class="badge wait">{count('needs_you')} need{count('needs_you') === 1 ? 's' : ''} you</span>}{count('working') > 0 && <span class="badge busy">{count('working')} working</span>}
+      <div class="counts"><b>{inArchive ? 'Archived' : 'Sessions'}</b>{inArchive && <span class="dim">{archive?.length}</span>} <span class="grow" />{count('needs_you') > 0 && <span class="badge wait">{count('needs_you')} need{count('needs_you') === 1 ? 's' : ''} you</span>}{count('working') > 0 && <span class="badge busy">{count('working')} working</span>}
         <button class="side-close" onClick={onPick}>Close</button></div>
-      <input type="search" placeholder="Filter" aria-label="Filter sessions" value={filter} onInput={(e) => setFilter(e.currentTarget.value)}
+      <input type="search" placeholder="Filter" aria-label={inArchive ? 'Filter archived sessions' : 'Filter sessions'} value={filter} onInput={(e) => setFilter(e.currentTarget.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && rows[0]) { go(rows[0].name); setFilter('') } if (e.key === 'Escape') { e.stopPropagation(); setFilter('') } }} />
-      <div class="sorts" role="group" aria-label="Sort by">{Object.entries(SORTS).map(([by, text]) => {
+      <div class="side-row">
+      <div class="sorts" role="group" aria-label="Sort by">{Object.entries(SORTS).filter(([by]) => !inArchive || by !== 'status').map(([by, label]) => {
+        const text = inArchive && by === 'updated' ? 'Archived' : label
         const on = sort.by === by
         const way = !on || by === 'status' ? '' : by === 'name' ? (sort.up ? 'A to Z' : 'Z to A') : sort.up ? 'oldest first' : 'newest first'
         return <button key={by} class={on ? 'on' : ''} aria-pressed={on} aria-label={`${text}${way && `, ${way}`}`} title={by === 'status' ? 'The order of cs' : way ? `Sorted ${way}. Click to reverse.` : `Sort by ${text.toLowerCase()}`}
           onClick={() => sortBy(by)}>{text}{way && <span aria-hidden="true"> {sort.up ? '↑' : '↓'}</span>}</button>
       })}</div>
+      {archive && <IconButton icon="archive" label={inArchive ? 'Back to the sessions' : 'Show archived sessions'} aria-pressed={inArchive} onClick={() => { setFilter(''); showArchive(!inArchive) }} />}
+      </div>
       {online && !list.cs && <div class="dim">cs is not sending its session list. Start or restart it.</div>}
     </div>
     <nav ref={nav} aria-label="Sessions" onMouseEnter={() => { hovering = true }} onMouseLeave={() => { hovering = false; draw() }}>
       {rows.map((r) => <SessionRow key={r.name} row={r} on={r.name === name} age={sort.by === 'updated' && r.updated ? ago(r.updated) : ''} />)}
-      {!rows.length && <p class="dim">{list.rows.length ? 'No session matches.' : online ? 'No sessions.' : 'Connecting…'}</p>}
+      {!rows.length && <p class="dim">{(inArchive ? archive : list.rows)?.length ? 'No session matches.' : online ? 'No sessions.' : 'Connecting…'}</p>}
     </nav>
     <Resizer width={width} setWidth={setWidth} />
   </aside>
@@ -411,11 +438,9 @@ function Sidebar({ visible, onPick }) {
 
 // ---- page
 
-const archived = new Set() // from this page, to say so
-
 const STATUS = { starting: 'Starting', released: 'Stopped', failed: 'Stopped', returned: 'In cs' }
 const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' }
-const DOING = { move: 'Moving', pause: 'Pausing', archive: 'Archiving' }
+const DOING = { move: 'Moving', pause: 'Pausing', archive: 'Archiving', restore: 'Restoring' }
 const ICONS = {
   pause: <path d="M6 3.5v9M10 3.5v9" />,
   resume: <path d="M5 3l7.5 5L5 13z" />,
@@ -479,7 +504,9 @@ function App() {
   }, [])
   const waiting = view.items.filter((i) => i.kind === 'ask' && !i.outcome).length
   const row = list.rows.find((r) => r.name === name)
-  const label = row?.id ?? name
+  const old = row ? null : archive?.find((r) => r.name === name)
+  const info = row ?? old
+  const label = info?.id ?? name
   const needYou = Math.max(waiting, list.rows.filter((r) => r.state === 'needs_you').length)
   useEffect(() => { document.title = `${needYou ? `(${needYou}) ` : ''}${label || 'Claude Squad'}` }, [needYou, label])
   // Follow new output only from the bottom, and never while text is selected.
@@ -515,14 +542,14 @@ function App() {
   const midTurn = ['working', 'needs_you'].includes(row?.state)
   const busy = watching ? row?.state === 'working' : state.busy
   const paused = watching && row?.state === 'paused'
-  if (pending && (Date.now() - pending.at > 60_000 || pending.what === 'move' && open || pending.what === 'pause' && paused && !row.moving)) pending = null
-  const doing = pending ? DOING[pending.what] : row?.moving ? 'Moving' : ''
-  const badge = !online ? ['Connecting', ''] : watching && row ? [doing || STATES[row.state], row.state === 'needs_you' ? 'wait' : busy ? 'busy' : '']
+  if (pending && (Date.now() - pending.at > 60_000 || pending.what === 'move' && open || pending.what === 'archive' && old && !old.moving || pending.what === 'restore' && row && !row.moving || pending.what === 'pause' && paused && !row.moving)) pending = null
+  const doing = pending ? DOING[pending.what] : row?.moving ? 'Moving' : old?.moving ? 'Archiving' : ''
+  const badge = !online ? ['Connecting', ''] : old && watching ? [doing || `Archived${old.updated ? ` ${new Date(old.updated).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : ''}`, doing ? 'busy' : ''] : watching && row ? [doing || STATES[row.state], row.state === 'needs_you' ? 'wait' : busy ? 'busy' : '']
     : doing ? [doing, 'busy'] : waiting ? ['Needs you', 'wait'] : state.status !== 'open' ? [STATUS[state.status] ?? '', ''] : busy ? [state.activity === 'compacting' ? 'Compacting' : 'Working', 'busy'] : ['Idle', '']
   const askCS = async (what) => {
     setError(''); setConfirm(null)
     const mine = pending = { what, at: Date.now(), name }
-    if (what === 'archive') archived.add(name)
+    if (what === 'restore') showArchive(false)
     draw()
     if (!await post(what, { force: midTurn }) && pending === mine) { pending = null; draw() }
   }
@@ -538,8 +565,8 @@ function App() {
     <header class="top">
       <div class="title">
       <button class="side-toggle" aria-expanded={side} onClick={() => setSide(!side)}>Sessions</button>
-      {row?.ticket_url ? <a class="id" href={row.ticket_url} target="_blank" rel="noopener noreferrer" title="Open in Linear">{label}</a> : <b title={state.cwd}>{label}</b>}
-      {(row?.title || state.title) && <span class="name" title={row?.title || state.title}>{row?.title || state.title}</span>}
+      {info?.ticket_url ? <a class="id" href={info.ticket_url} target="_blank" rel="noopener noreferrer" title="Open in Linear">{label}</a> : <b title={state.cwd}>{label}</b>}
+      {(info?.title || state.title) && <span class="name" title={info?.title || state.title}>{info?.title || state.title}</span>}
       </div>
       {name && state.status !== 'gone' && <div class="controls">
       {badge[0] && <span class={`badge ${badge[1]}`}>{badge[0]}</span>}
@@ -562,21 +589,24 @@ function App() {
           ? <div key={item.key} class="item"><Tools items={item.items} busy={!!busy && item.items.some((i) => i.kind === 'tool' && i.result === undefined)} /></div>
           : <Row key={item.key} item={item} />)}
         {!name && <p class="dim">Pick a session on the left.</p>}
-        {name && state.status === 'gone' && <p class="dim">{archived.has(name) ? 'Archived. To bring it back, press a in cs, pick it, and press r.' : list.cs ? 'There is no such session in cs. It may be archived.' : 'Waiting for cs.'}</p>}
+        {name && state.status === 'gone' && <p class="dim">{list.cs ? 'There is no such session in cs.' : 'Waiting for cs.'}</p>}
         {name && (!state.status || state.status === 'loading') && <p class="dim">Loading the conversation…</p>}
+        {old && state.status === 'terminal' && !view.items.length && <p class="dim">No conversation is on record for this session.</p>}
         {busy && state.status !== 'loading' && !partial && !waiting && <div class="thinking" aria-label="Claude is working"><i /><i /><i /></div>}
       </div>
     </main>
     <footer>
       {error && <div class="banner error" role="alert">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
       {confirm && !doing && row && <div class="banner ask-first" role="alertdialog" aria-label={confirm === 'archive' ? 'Archive?' : 'Pause?'}>
-        <div>{confirm === 'archive' ? `Archive ${label}? Uncommitted work is committed to its branch and the worktree is removed. The conversation is kept.` : `Pause ${label}?`}{midTurn && ' Claude is mid-turn, and this stops it.'}</div>
+        <div>{confirm === 'archive' ? `Archive ${label}? Uncommitted work is committed to its branch and the worktree is removed. You can restore it from the archive.` : `Pause ${label}?`}{midTurn && ' Claude is mid-turn, and this stops it.'}</div>
         <button onClick={() => setConfirm(null)}>Cancel</button>
         <button class={midTurn ? 'danger' : 'primary'} autofocus onClick={() => askCS(confirm)}>{confirm === 'archive' ? 'Archive' : 'Pause'}</button></div>}
       {['released', 'failed'].includes(state.status) && <div class="banner"><div>Claude is not running for this session.</div>
         <button class="primary" onClick={() => { setError(''); post('start') }}>Start it again</button></div>}
       {watching && row && <div class="banner"><div>{doing ? `${doing}…` : row.state === 'needs_you' ? 'Claude is waiting for you in the cs terminal. Continuing here drops that prompt, and Claude has to ask again.' : row.state === 'working' ? 'Claude is working in the cs terminal. Continuing here stops this turn.' : row.state === 'paused' ? 'This session is paused.' : 'This session runs in the cs terminal.'}</div>
         <button class={midTurn ? 'danger' : 'primary'} disabled={!!doing || !list.cs} onClick={() => askCS('move')}>{midTurn ? 'Stop and continue here' : paused ? 'Resume here' : 'Continue here'}</button></div>}
+      {watching && old && <div class="banner"><div>{doing === 'Archiving' ? 'Archiving…' : doing ? 'Restoring. This sets up its worktree again, which can take a minute.' : 'This session is archived.'}</div>
+        <button class="primary" disabled={!!doing || !list.cs} onClick={() => askCS('restore')}>Restore</button></div>}
       {name && !watching && state.status !== 'gone' && <Composer key={name} name={name} busy={open && state.busy} open={open} commands={state.commands ?? []} />}
     </footer>
     </div>

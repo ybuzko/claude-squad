@@ -217,7 +217,7 @@ func TestWebPagePausesAndArchives(t *testing.T) {
 	assert.NotNil(t, want("TSA-2", webclient.Wanted{Pause: true}))
 	assert.True(t, held.Pausing)
 	started := time.Now()
-	msg := h.stopInWeb(held, false, false)().(webStoppedMsg)
+	msg := h.stopInWeb(held, webStop{})().(webStoppedMsg)
 	require.NoError(t, msg.err)
 	require.Len(t, *releases, 1)
 	h.handleWebStopped(msg)
@@ -228,12 +228,83 @@ func TestWebPagePausesAndArchives(t *testing.T) {
 	assert.True(t, started.Before(h.webReleasedAt[held]), "a list from before then is out of date")
 
 	assert.Nil(t, want("TSA-2", webclient.Wanted{Pause: true}), "already paused")
-	h.handleWebStopped(webStoppedMsg{instance: held, archive: true})
+	h.handleWebStopped(webStoppedMsg{instance: held, webStop: webStop{archive: true}})
 	assert.True(t, held.Archived)
 
 	stuck := inWeb("TSA-3")
 	h.list.AddInstance(stuck)
-	h.handleWebStopped(webStoppedMsg{instance: stuck, archive: true, err: assert.AnError})
+	h.handleWebStopped(webStoppedMsg{instance: stuck, webStop: webStop{archive: true}, err: assert.AnError})
 	assert.True(t, stuck.InWeb)
 	assert.False(t, stuck.Archived)
+}
+
+func TestSessionInWebIsArchivedWhenItsTicketLeavesTheView(t *testing.T) {
+	h := newPollHome(t)
+	releases := fakeWebUI(t, h, "c2")
+	inst := inWeb("TSA-1")
+	h.list.AddInstance(inst)
+	poll := func(s webclient.Session) {
+		s.Name, s.Status = "TSA-1", "open"
+		h.handleWebPollDone(webPollDoneMsg{sessions: []webclient.Session{s}})
+		h.handlePollDone(linearPollDoneMsg{view: issues()})
+	}
+
+	poll(webclient.Session{Busy: true})
+	assert.False(t, inst.Pausing, "mid-turn")
+	poll(webclient.Session{Waiting: true})
+	assert.False(t, inst.Pausing, "waiting for an answer")
+	poll(webclient.Session{Viewed: true})
+	assert.False(t, inst.Pausing, "on screen")
+	poll(webclient.Session{})
+	assert.True(t, inst.Pausing)
+
+	// A turn that began meanwhile: tried again later, without a word in the page.
+	why := webStop{reason: "ticket left the view", archive: true, auto: true}
+	h.handleWebStopped(webStoppedMsg{instance: inst, webStop: why, err: assert.AnError})
+	assert.True(t, inst.InWeb)
+	assert.False(t, inst.Archived)
+	assert.Empty(t, h.webNotices)
+
+	msg := h.stopInWeb(inst, why)().(webStoppedMsg)
+	assert.Equal(t, false, (*releases)[0]["force"])
+	h.handleWebStopped(msg)
+	assert.True(t, inst.Archived)
+	assert.False(t, inst.InView, "restored when the ticket comes back")
+	assert.False(t, inst.InWeb)
+}
+
+func TestWebPageRestoresFromTheArchive(t *testing.T) {
+	h := newPollHome(t)
+	fakeWebUI(t, h, "")
+	old := ticket("TSA-1", session.Paused, false)
+	old.Archived, old.ArchivedAt, old.ClaudeSessionID = true, time.Now(), "c1"
+	h.archive.AddInstance(old)
+	assert.Equal(t, webclient.RowArchived, webRow(old).State)
+	assert.Equal(t, old.ArchivedAt.UnixMilli(), webRow(old).Updated)
+
+	h.handleWebWanted(webclient.Wanted{Name: "TSA-1", Move: true})
+	assert.True(t, old.Archived, "only Restore brings it back")
+	old.Pausing = true
+	h.handleWebWanted(webclient.Wanted{Name: "TSA-1", Restore: true})
+	assert.True(t, old.Archived, "its worktree is still being removed")
+	require.Len(t, h.webNotices, 1)
+	old.Pausing, h.webNotices = false, nil
+	h.handleWebWanted(webclient.Wanted{Name: "TSA-1", Restore: true})
+	assert.False(t, old.Archived)
+	assert.Same(t, old, h.list.FindByTitle("TSA-1"))
+	assert.Nil(t, h.archive.FindByTitle("TSA-1"))
+	assert.True(t, old.InWeb)
+	assert.True(t, old.Reopened)
+
+	h.handleWebOpened(webOpenedMsg{instance: old, fromPage: true, err: assert.AnError})
+	assert.True(t, old.Paused(), "a failed restore leaves it paused in the list")
+	require.Len(t, h.webNotices, 1)
+
+	// Without a conversation there is nothing to continue in the page.
+	bare := ticket("TSA-2", session.Paused, false)
+	bare.Archived = true
+	h.archive.AddInstance(bare)
+	h.handleWebWanted(webclient.Wanted{Name: "TSA-2", Restore: true})
+	assert.True(t, bare.Restoring)
+	assert.False(t, bare.InWeb)
 }
