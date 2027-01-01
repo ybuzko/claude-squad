@@ -452,6 +452,9 @@ func (m *home) deliverOutbox() []tea.Cmd {
 			continue
 		}
 		prompt := flattenPrompt(q.Text)
+		if inst.InWeb {
+			prompt = strings.TrimSpace(q.Text) // no input box: keep its lines
+		}
 		if prompt == "" {
 			markOutboxSent(path)
 			continue

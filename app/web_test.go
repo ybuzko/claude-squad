@@ -85,7 +85,7 @@ func TestMessagesReachASessionInWeb(t *testing.T) {
 	inst := inWeb("TSA-1")
 	inst.LinearSeenAt = time.Now().Add(-time.Hour)
 	h.list.AddInstance(inst)
-	path, err := QueueMessage("TSA-1", "hello", "terminal", false)
+	path, err := QueueMessage("TSA-1", "hello\n- a\n- b\n", "terminal", false)
 	require.NoError(t, err)
 	comments := []linear.Comment{{IssueID: "TSA-1-uuid", CreatedAt: time.Now(), Author: "Ann"}}
 
@@ -102,7 +102,7 @@ func TestMessagesReachASessionInWeb(t *testing.T) {
 
 	runDeliveries(h, h.deliverOutbox()...)
 	require.Len(t, *calls, 1)
-	assert.Equal(t, map[string]any{"name": "TSA-1", "text": "hello"}, (*calls)[0])
+	assert.Equal(t, map[string]any{"name": "TSA-1", "text": "hello\n- a\n- b"}, (*calls)[0], "keeps its lines")
 	assert.NoFileExists(t, path)
 	assert.False(t, inst.NewsAt.IsZero())
 	assert.True(t, inst.InWeb, "not resumed in the terminal")
