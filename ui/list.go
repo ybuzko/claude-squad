@@ -524,6 +524,9 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 		icon = ""
 		if i.ForReview {
 			subtitle = fmt.Sprintf("review #%d: %s", i.ReviewPR, i.IssueTitle)
+			if i.ReviewNote != "" {
+				subtitle = fmt.Sprintf("review #%d %s: %s", i.ReviewPR, i.ReviewNote, i.IssueTitle)
+			}
 		}
 	}
 

@@ -374,7 +374,11 @@ ticket's session (`app/reviews.go`, `github/search.go`). Needs Linear mode, `rep
   those started or restored for a review whose ticket is not in the view. They get no new
   Linear comments, whose prompt says to push the ticket ahead. If the ticket comes into
   the view, the session becomes a regular one and gets `spawn.resume_prompt`. Otherwise it
-  is archived once its PRs are closed and an hour has passed since you last opened it.
+  is archived, unread and even mid-review, once each of its PRs is merged or closed or its
+  ticket is done. Two kinds stay until an hour after you opened them: ones you wrote in
+  (read from the transcript, `session/review.go`), and ones whose verdict was "needs
+  changes" on a PR that was merged anyway, which the list marks. Nothing is archived
+  while it is on screen.
 - The PR watcher drops PRs someone else raised, so no session is told to fix and push CI
   on a colleague's branch.
 - `cs debug --reviews` lists what would be reviewed now, and where, without doing it.

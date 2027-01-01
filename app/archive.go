@@ -88,7 +88,7 @@ func (m *home) archiveSession(inst *session.Instance, reason string, auto bool) 
 	m.list.Remove(inst)
 	inst.Archived = true
 	inst.ArchivedAt = time.Now()
-	inst.ForReview = false
+	inst.ForReview, inst.ReviewNote = false, ""
 	inst.Pausing = true // until its worktree is gone
 	if auto {
 		inst.InView = false

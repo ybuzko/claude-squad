@@ -112,6 +112,8 @@ type Instance struct {
 	// Linear view. Archiving clears it. ReviewPR is the number of the PR it was last given.
 	ForReview bool
 	ReviewPR  int
+	// ReviewNote is why the list keeps a review whose PR is merged, shown with it.
+	ReviewNote string
 	// Restoring is true while an archived instance is being brought back (worktree,
 	// setup command, tmux). Not persisted.
 	Restoring bool
@@ -177,6 +179,7 @@ func (i *Instance) ToInstanceData() InstanceData {
 		Reopened:        i.Reopened,
 		ForReview:       i.ForReview,
 		ReviewPR:        i.ReviewPR,
+		ReviewNote:      i.ReviewNote,
 		InWeb:           i.InWeb,
 		LinearSeenAt:    i.LinearSeenAt,
 		PRs:             i.PRs,
@@ -235,6 +238,7 @@ func FromInstanceData(data InstanceData) (*Instance, error) {
 		Reopened:        data.Reopened,
 		ForReview:       data.ForReview,
 		ReviewPR:        data.ReviewPR,
+		ReviewNote:      data.ReviewNote,
 		PRs:             data.PRs,
 		PRWatchSince:    data.PRWatchSince,
 

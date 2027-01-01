@@ -129,6 +129,7 @@ type Row struct {
 	TicketURL   string `json:"ticket_url,omitempty"`
 	Due         string `json:"due,omitempty"`
 	ReviewPR    int    `json:"review_pr,omitempty"`
+	ReviewNote  string `json:"review_note,omitempty"`
 	News        bool   `json:"news,omitempty"`
 	// Moving means cs is moving, resuming or pausing it.
 	Moving bool `json:"moving,omitempty"`

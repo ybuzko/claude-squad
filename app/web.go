@@ -328,7 +328,7 @@ func webRow(inst *session.Instance) webclient.Row {
 		r.ID, r.TicketState, r.TicketURL, r.Due = inst.IssueID, inst.IssueState, inst.IssueURL, inst.IssueDueDate
 	}
 	if inst.ForReview {
-		r.ReviewPR = inst.ReviewPR
+		r.ReviewPR, r.ReviewNote = inst.ReviewPR, inst.ReviewNote
 	}
 	switch {
 	case inst.Archived:

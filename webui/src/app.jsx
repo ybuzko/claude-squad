@@ -338,7 +338,7 @@ const SessionRow = memo(({ row, on, age }) => <a class={`sess ${row.state} ${on 
   <span class="line"><b class="clip">{row.id}</b>
     <span class={`dim clip ${/blocked/i.test(row.ticket_state) ? 'blocked' : ''}`}>{row.ticket_state}{row.due && ` (${due(row.due)})`}</span>
     <span class="grow" />{row.news && <span class="news" title="News since you last opened it">new</span>}{row.web && <span class="tag">web</span>}{age && <span class="tag">{age}</span>}</span>
-  <span class="line dim"><span class="clip">{row.review_pr ? `review #${row.review_pr}: ` : ''}{row.title}</span></span>
+  <span class="line dim"><span class="clip">{row.review_pr ? `review #${row.review_pr}${row.review_note ? ` ${row.review_note}` : ''}: ` : ''}{row.title}</span></span>
 </a>, (a, b) => a.on === b.on && a.age === b.age && JSON.stringify({ ...a.row, updated: 0 }) === JSON.stringify({ ...b.row, updated: 0 }))
 
 // Status is the order cs has: what works or waits for you first.

@@ -28,14 +28,17 @@ import (
 //
 // A session brought in only for a review (Instance.ForReview) is not handed new Linear
 // comments, since those tell it to push the ticket ahead and the ticket is someone
-// else's. It is archived once its PRs are closed and the user has opened it.
+// else's. It is archived once each of its PRs is merged or closed, or its ticket is done,
+// even mid-review. It stays until the user has opened it if they wrote in it, or if the
+// PR was merged although the review said it needs changes.
 
 const (
 	reviewsFileName = "reviews.json"
 	// reviewAttempts is how often a review that fails to start is tried before it is
 	// left alone until cs restarts.
 	reviewAttempts = 3
-	// reviewReadGrace keeps a review session around after it was last opened.
+	// reviewReadGrace keeps a review session that is not archived unread around after it
+	// was last opened.
 	reviewReadGrace = time.Hour
 )
 
@@ -54,6 +57,10 @@ type reviewRecord struct {
 	OpenedAt time.Time `json:"opened_at,omitempty"`
 	// Closed means the PR was merged or closed.
 	Closed bool `json:"closed,omitempty"`
+	// FlaggedAt is when the PR was found merged although the review said it needs
+	// changes. Settled means the record no longer keeps or archives a session.
+	FlaggedAt time.Time `json:"flagged_at,omitempty"`
+	Settled   bool      `json:"settled,omitempty"`
 }
 
 type reviewWatcher struct {
@@ -83,6 +90,62 @@ type reviewPollTickMsg struct{}
 type reviewPollDoneMsg struct {
 	jobs   []reviewJob
 	states map[string]github.PRState
+	// done holds the tickets of review sessions that are done, by id, and uses what came
+	// of each review that is over, by PR URL.
+	done map[string]bool
+	uses map[string]session.ReviewUse
+}
+
+// activeReview is a review whose session is in the list only for reviews.
+type activeReview struct {
+	url, ticket, dir, conversation string
+	closed                         bool
+}
+
+// activeReviews lists the reviews that decide when a review session is archived.
+func (m *home) activeReviews() []activeReview {
+	var out []activeReview
+	for url, r := range m.reviews.records {
+		inst := m.list.FindByTitle(r.Session)
+		if r.Settled || inst == nil || !inst.ForReview {
+			continue
+		}
+		a := activeReview{url: url, ticket: r.Ticket, conversation: inst.ClaudeSessionID, closed: r.Closed}
+		if inst.Started() {
+			a.dir = inst.GetWorktreePath()
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// checkActive finds out which reviews are over and what came of them, off the UI
+// goroutine.
+func (w *reviewWatcher) checkActive(ctx context.Context, active []activeReview, msg *reviewPollDoneMsg) {
+	msg.done = make(map[string]bool)
+	msg.uses = make(map[string]session.ReviewUse)
+	looked := make(map[string]bool)
+	prompt, _, _ := strings.Cut(w.cfg.Prompt, "{PR_URL}")
+	for _, a := range active {
+		over := a.closed || msg.states[a.url].Merged || msg.states[a.url].Closed
+		if !over && !looked[a.ticket] {
+			looked[a.ticket] = true
+			issue, err := w.lookup(ctx, a.ticket)
+			if err != nil {
+				log.WarningLog.Printf("review watch: looking up %s: %v", a.ticket, err)
+			}
+			msg.done[a.ticket] = err == nil && w.done.IsDone(issue)
+		}
+		if !over && !msg.done[a.ticket] || a.dir == "" || a.conversation == "" {
+			continue
+		}
+		uses, err := session.ReadReviewUse(a.dir, a.conversation, prompt, []string{a.url})
+		if err != nil {
+			log.WarningLog.Printf("review watch: reading the review of %s: %v", a.url, err)
+			continue
+		}
+		msg.uses[a.url] = uses[a.url]
+	}
 }
 
 // reviewSentMsg reports a review prompt typed into an idle session; see
@@ -205,6 +268,8 @@ func (m *home) runReviewPollCmd() tea.Cmd {
 		}
 	}
 
+	active := m.activeReviews()
+
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, 90*time.Second)
 		defer cancel()
@@ -240,6 +305,7 @@ func (m *home) runReviewPollCmd() tea.Cmd {
 				log.WarningLog.Printf("review watch: PR lookup: %v", err)
 			}
 		}
+		w.checkActive(ctx, active, &msg)
 		return msg
 	}
 }
@@ -257,18 +323,35 @@ func (m *home) handleReviewPollDone(msg reviewPollDoneMsg) tea.Cmd {
 			log.InfoLog.Printf("%s: reviewed PR %s is closed (merged: %v)", r.Session, url, st.Merged)
 			r.Closed = true
 			changed = true
+			inst := m.list.FindByTitle(r.Session)
+			if st.Merged && inst != nil && inst.ForReview && msg.uses[url].NeedsChanges {
+				log.InfoLog.Printf("%s: keeping the review of %s: it said the PR needs changes, and the PR was merged", r.Session, url)
+				r.FlaggedAt = time.Now()
+				inst.ReviewPR, inst.ReviewNote = r.Number, "merged despite \"needs changes\""
+				markNews(inst)
+				cmds = append(cmds, m.instanceChanged())
+			}
+		}
+	}
+	for _, r := range w.records {
+		// Closed while its session was not here for reviews: old news if it ever is again.
+		if inst := m.list.FindByTitle(r.Session); r.Closed && !r.Settled && (inst == nil || !inst.ForReview) {
+			r.Settled = true
+			changed = true
 		}
 	}
 	if changed {
+		if err := m.saveInstances(); err != nil {
+			cmds = append(cmds, m.handleError(err))
+		}
 		if err := w.save(); err != nil {
 			cmds = append(cmds, m.handleError(err))
 		}
 	}
 
 	for _, inst := range append([]*session.Instance{}, m.list.GetInstances()...) {
-		if m.reviewFinished(inst, time.Now()) {
-			cmds = append(cmds, m.autoArchive(inst, "its reviewed PRs are closed and the review was opened"),
-				m.instanceChanged())
+		if reason := m.reviewFinished(inst, msg, time.Now()); reason != "" {
+			cmds = append(cmds, m.archiveReview(inst, reason), m.instanceChanged())
 		}
 	}
 
@@ -293,26 +376,49 @@ func (m *home) deliveryRoom() int {
 	return room
 }
 
-// reviewFinished reports whether inst was here only to review PRs that are all closed
-// by now, and the user has opened it since and left it alone for a while.
-func (m *home) reviewFinished(inst *session.Instance, now time.Time) bool {
-	if !inst.ForReview || inst.InView || isBusy(inst) || m.delivering[inst] || webBusy(inst) {
-		return false
+// reviewFinished returns why inst, here only to review PRs, can be archived, or "". A
+// review still running does not keep it; someone looking at it does.
+func (m *home) reviewFinished(inst *session.Instance, msg reviewPollDoneMsg, now time.Time) string {
+	if !inst.ForReview || inst.InView || m.delivering[inst] || inst.Attached() || inst.Restoring || inst.Pausing ||
+		inst.Status == session.Loading || inst.InWeb && (inst.WebViewed || inst.WebState == "") {
+		return ""
 	}
 	if _, starting := m.reviews.inflight[inst]; starting {
-		return false
+		return ""
 	}
-	found := false
-	for _, r := range m.reviews.records {
-		if r.Session != inst.Title {
+	reason := ""
+	for url, r := range m.reviews.records {
+		if r.Session != inst.Title || r.Settled {
 			continue
 		}
-		found = true
-		if !r.Closed || r.OpenedAt.IsZero() || now.Sub(r.OpenedAt) < reviewReadGrace {
-			return false
+		switch {
+		case r.Closed:
+			if reason == "" {
+				reason = "its reviewed PRs are merged or closed"
+			}
+		case msg.done[r.Ticket]:
+			reason = "its ticket is done"
+		default:
+			return ""
+		}
+		use, known := msg.uses[url]
+		if r.FlaggedAt.IsZero() && known && !use.Wrote {
+			continue
+		}
+		// Worth a look, or in use: wait until it was opened and then left alone.
+		if isBusy(inst) || webBusy(inst) || !r.OpenedAt.After(r.FlaggedAt) || now.Sub(r.OpenedAt) < reviewReadGrace {
+			return ""
 		}
 	}
-	return found
+	return reason
+}
+
+// archiveReview archives a review session, stopping a review that is still running.
+func (m *home) archiveReview(inst *session.Instance, reason string) tea.Cmd {
+	if inst.InWeb {
+		return m.stopInWeb(inst, webStop{reason: reason, archive: true, force: true, auto: true, retried: true})
+	}
+	return m.archiveSession(inst, reason, true)
 }
 
 // startReview hands a PR to its ticket's session, or leaves it for the next poll when
@@ -471,7 +577,7 @@ func (m *home) claimReviewSessions(view []linear.Issue) bool {
 			continue
 		}
 		log.InfoLog.Printf("%s: ticket came into the view; the review session takes it up", inst.Title)
-		inst.ForReview = false
+		inst.ForReview, inst.ReviewNote = false, ""
 		inst.LinearSeenAt = time.Now() // the prompt has it read the comments
 		changed = true
 		if _, err := QueueMessage(inst.Title, m.resumePrompt(inst.IssueID), "cs review watch", false); err != nil {
