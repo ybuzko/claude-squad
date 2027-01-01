@@ -362,25 +362,23 @@ func (m *home) startReview(job reviewJob) tea.Cmd {
 	}
 
 	if _, starting := w.inflight[inst]; starting || m.delivering[inst] || inst.Restoring || inst.Pausing ||
-		inst.Status == session.Loading || inst.Attached() || inst.InWeb {
+		inst.Status == session.Loading || inst.Attached() {
 		return nil
 	}
-	if inst.Paused() {
+	if inst.Paused() && !inst.InWeb {
 		inst.ReviewPR, inst.NewsAt = job.pr.Number, time.Now()
 		w.inflight[inst] = job
 		return m.resumeInBackground(inst, prompt, reason)
 	}
-	if !acceptsPrompt(inst) {
+	if !takesPrompt(inst) {
 		return nil
 	}
 	m.delivering[inst] = true
 	w.inflight[inst] = job
+	send := m.sender(inst, prompt)
 	return func() tea.Msg {
-		empty, err := inst.InputBoxEmpty()
-		if err != nil || !empty {
-			return reviewSentMsg{instance: inst, skipped: true}
-		}
-		return reviewSentMsg{instance: inst, err: inst.SendPrompt(prompt)}
+		skipped, err := send()
+		return reviewSentMsg{instance: inst, skipped: skipped && err == nil, err: err}
 	}
 }
 
@@ -402,7 +400,8 @@ func (m *home) handleReviewSent(msg reviewSentMsg) tea.Cmd {
 		return nil
 	}
 	if msg.err == nil {
-		inst.ReviewPR, inst.NewsAt = m.reviews.inflight[inst].pr.Number, time.Now()
+		inst.ReviewPR = m.reviews.inflight[inst].pr.Number
+		markNews(inst)
 	}
 	cmd := m.reviewStarted(inst, msg.err)
 	if msg.err != nil {

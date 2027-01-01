@@ -266,7 +266,7 @@ const Row = memo(({ item }) => {
     : item.kind === 'shell' ? <Shell item={item} />
     : item.kind === 'ask' ? <Ask item={item} />
     : item.kind === 'info' ? <Markdown text={item.text} />
-    : item.text
+    : item.by ? <><span class="by">Sent by {item.by}</span>{item.text}</> : item.text
   return <div class={`item is-${item.kind} ${item.sub ? 'sub' : ''}`}>{body}</div>
 })
 

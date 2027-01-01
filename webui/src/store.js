@@ -20,7 +20,7 @@ export function apply(view, e) {
       if (!e.sub) { add(liveKey(view), { kind: 'text', text: e.text }); view.texts++; return }
       // falls through
     case 'user': case 'info': case 'error':
-      return add(`e${e.seq}`, { kind: e.type, text: e.text, sub: e.sub })
+      return add(`e${e.seq}`, { kind: e.type, text: e.text, sub: e.sub, by: e.by })
     case 'tool':
       if (e.name === 'AskUserQuestion' || index.has(e.id)) return
       return add(e.id, { kind: 'tool', name: e.name, input: e.input, sub: e.sub })

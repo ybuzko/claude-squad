@@ -87,8 +87,10 @@ type webStop struct {
 	archive bool
 	// force stops it mid-turn too.
 	force bool
-	// auto means cs decided on it, not the user; a failure is retried on a later poll.
+	// auto means cs decided on it, not the user; see archiveSession.
 	auto bool
+	// retried means a later poll tries again, so a failure is only logged.
+	retried bool
 }
 
 type webPollTickMsg struct{}
@@ -113,6 +115,53 @@ func errInWeb(inst *session.Instance) error {
 // screen, which counts like one open in the terminal.
 func webBusy(inst *session.Instance) bool {
 	return inst.InWeb && (inst.WebViewed || inst.WebState != session.WebIdle && inst.WebState != session.WebStopped)
+}
+
+// takesPrompt reports whether a message can go to a session now: Claude waits for one,
+// in the terminal or in the web UI. One stopped in the web UI is started for it.
+func takesPrompt(inst *session.Instance) bool {
+	if inst.InWeb {
+		return inst.WebState == session.WebIdle || inst.WebState == session.WebStopped
+	}
+	return acceptsPrompt(inst)
+}
+
+// sender returns what hands prompt to a session, on whichever side it is, for a
+// goroutine to run. skipped means it could not take the prompt after all.
+func (m *home) sender(inst *session.Instance, prompt string) func() (skipped bool, err error) {
+	if !inst.InWeb {
+		return func() (bool, error) {
+			if empty, err := inst.InputBoxEmpty(); err != nil || !empty {
+				return true, nil
+			}
+			return false, inst.SendPrompt(prompt)
+		}
+	}
+	web, req, stopped := m.web, webOpenRequest(inst), inst.WebState == session.WebStopped
+	return func() (bool, error) {
+		if web == nil {
+			return true, nil
+		}
+		ctx, cancel := context.WithTimeout(m.ctx, 90*time.Second)
+		defer cancel()
+		if stopped {
+			if err := web.client.EnsureRunning(ctx); err != nil {
+				return false, err
+			}
+			if _, err := web.client.Open(ctx, req); err != nil {
+				return false, err
+			}
+		}
+		sent, err := web.client.Send(ctx, req.Name, prompt)
+		return !sent, err
+	}
+}
+
+// markNews flags a session that was handed something, unless you are looking at it.
+func markNews(inst *session.Instance) {
+	if !inst.WebViewed {
+		inst.NewsAt = time.Now()
+	}
 }
 
 // handleWebKey is `w`: to the web, or back.
@@ -401,7 +450,7 @@ func (m *home) stopInWeb(inst *session.Instance, why webStop) tea.Cmd {
 func (m *home) handleWebStopped(msg webStoppedMsg) tea.Cmd {
 	inst := msg.instance
 	inst.Pausing = false
-	if msg.err != nil && msg.auto {
+	if msg.err != nil && msg.retried {
 		log.WarningLog.Printf("%s: not archived yet: %v", inst.Title, msg.err)
 		return m.instanceChanged()
 	}
@@ -582,6 +631,9 @@ func (m *home) handleWebPollDone(msg webPollDoneMsg) tea.Cmd {
 			state = session.WebWorking
 		default:
 			state = session.WebIdle
+		}
+		if ok {
+			cmds = append(cmds, m.noteWebStatus(inst, s))
 		}
 		if state != inst.WebState {
 			inst.WebState = state

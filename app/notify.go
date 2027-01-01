@@ -6,6 +6,7 @@ import (
 	"claude-squad/notify"
 	"claude-squad/session"
 	"claude-squad/status"
+	"claude-squad/webclient"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,7 @@ import (
 
 // The notifier shows a desktop notification when a session needs you (a permission
 // prompt or a question) and, with notify = "blocked+idle", when one finishes its turn.
-// It goes by the Claude Code hooks, so sessions without a status file (a program other
+// It goes by the Claude Code hooks (by the server for a session in the web UI), so sessions without a status file (a program other
 // than Claude Code, or one started before cs exported CS_STATUS_KEY) never notify.
 // Nothing is shown for the session you have open, and events that arrive close together
 // go out as one notification.
@@ -31,16 +32,23 @@ type notifier struct {
 	idle bool // also notify when a session finishes its turn
 	// last is the hook status each session had at the previous tick; a notification
 	// goes out when it changes to a Notification or Stop event.
-	last      map[*session.Instance]hookSig
+	last map[*session.Instance]hookSig
+	// lastWeb is the same for sessions in the web UI, which the server tells about.
+	lastWeb   map[*session.Instance]webSig
 	pending   []notifyEvent
 	scheduled bool
-	send      func(ctx context.Context, title, body, session string) error
+	send      func(ctx context.Context, title, body, link string) error
 }
 
 type hookSig struct {
 	ts     int64
 	event  string
 	reason string
+}
+
+type webSig struct {
+	turns int
+	ask   string
 }
 
 type notifyEvent struct {
@@ -86,6 +94,38 @@ func (m *home) noteHookStatus(inst *session.Instance, hs *status.Status) tea.Cmd
 	default:
 		return nil
 	}
+	return m.queueNotification(ev)
+}
+
+// noteWebStatus is noteHookStatus for a session in the web UI.
+func (m *home) noteWebStatus(inst *session.Instance, s webclient.Session) tea.Cmd {
+	n := m.notifier
+	if n == nil {
+		return nil
+	}
+	sig := webSig{turns: s.Turns, ask: s.Ask}
+	last, seen := n.lastWeb[inst]
+	if n.lastWeb == nil {
+		n.lastWeb = make(map[*session.Instance]webSig)
+	}
+	n.lastWeb[inst] = sig
+	if !seen {
+		return nil
+	}
+	ev := notifyEvent{inst: inst, reason: s.Reason}
+	switch {
+	case s.Ask != "" && s.Ask != last.ask:
+		ev.blocked = true
+	case s.Turns > last.turns && !s.Busy && n.idle:
+	default:
+		return nil
+	}
+	return m.queueNotification(ev)
+}
+
+// queueNotification holds ev for a moment, see notifyDelay.
+func (m *home) queueNotification(ev notifyEvent) tea.Cmd {
+	n, inst := m.notifier, ev.inst
 	if !notifyWanted(inst) {
 		return nil
 	}
@@ -113,7 +153,21 @@ func (m *home) noteHookStatus(inst *session.Instance, hs *status.Status) tea.Cmd
 // notifyWanted reports whether a notification about inst would tell you anything: not
 // while you have it open, or while cs is pausing or resuming it.
 func notifyWanted(inst *session.Instance) bool {
-	return !inst.Attached() && !inst.Restoring && !inst.Pausing && !inst.Archived
+	return !inst.Attached() && !inst.WebViewed && !inst.Restoring && !inst.Pausing && !inst.Archived
+}
+
+// current reports whether the session is still as the event found it.
+func (ev notifyEvent) current() bool {
+	if ev.inst.InWeb {
+		if ev.blocked {
+			return ev.inst.WebState == session.WebNeedsYou
+		}
+		return ev.inst.WebState == session.WebIdle
+	}
+	if ev.blocked {
+		return ev.inst.Status == session.Blocked
+	}
+	return ev.inst.Status == session.Ready
 }
 
 // handleNotifyFlush shows the events gathered since the first one, minus those that are
@@ -126,11 +180,7 @@ func (m *home) handleNotifyFlush() tea.Cmd {
 	n.scheduled = false
 	var events []notifyEvent
 	for _, ev := range n.pending {
-		want := session.Ready
-		if ev.blocked {
-			want = session.Blocked
-		}
-		if ev.inst.Status == want && notifyWanted(ev.inst) && m.list.Contains(ev.inst) {
+		if ev.current() && notifyWanted(ev.inst) && m.list.Contains(ev.inst) {
 			events = append(events, ev)
 		}
 	}
@@ -140,14 +190,23 @@ func (m *home) handleNotifyFlush() tea.Cmd {
 			delete(n.last, inst)
 		}
 	}
+	for inst := range n.lastWeb {
+		if !inst.InWeb || !m.list.Contains(inst) {
+			delete(n.lastWeb, inst)
+		}
+	}
 	if len(events) == 0 {
 		return nil
 	}
 	title, body, target := notification(events)
+	click := notify.SessionLink(target)
+	if inst := m.list.FindByTitle(target); m.web != nil && inst != nil && inst.InWeb {
+		click = m.web.client.Link(target)
+	}
 	log.InfoLog.Printf("notify: %s: %s", title, strings.ReplaceAll(body, "\n", " | "))
 	send := n.send
 	return func() tea.Msg {
-		return notifySentMsg{err: send(m.ctx, title, body, target)}
+		return notifySentMsg{err: send(m.ctx, title, body, click)}
 	}
 }
 

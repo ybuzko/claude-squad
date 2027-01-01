@@ -19,6 +19,7 @@ open the link it prints. Tests: `npm test`.
 - **Model, effort, pause, archive** are in the bar under the title.
 - **Permission mode** is Auto unless you pick another in the page; the choice is kept per
   session.
+- **From cs:** ticket comments, PR news and `cs send` messages arrive here too, marked "Sent by cs".
 - **Approvals** wait on the server, so they survive a page reload. "Allow for this
   session" writes nothing to a settings file.
 - **`!cmd`** runs in the worktree at once; Claude gets the output with your next message.

@@ -53,6 +53,9 @@ export class Session {
   shells = new Map()
   notes = []
   seen = new Set()
+  // Turns that ran to their end, and the last thing Claude said: for notifications.
+  turns = 0
+  said = ''
 
   // spec is what it takes to open the session again after a server restart.
   constructor({ claudePath, engine = sdkEngine, elsewhere = openElsewhere, transcript = (id) => new Transcript(id), ...spec }) {
@@ -153,7 +156,7 @@ export class Session {
         if (!past) this.busy(true)
         for (const b of m.message.content) {
           if (b.type === 'text' && b.text.trim()) {
-            if (!sub) this.partial = ''
+            if (!sub) { this.partial = ''; this.said = b.text }
             this.emit('text', { text: b.text, sub })
           }
           if (b.type === 'tool_use') this.emit('tool', { id: b.id, name: b.name, input: b.input, sub })
@@ -172,6 +175,7 @@ export class Session {
         this.partial = ''
         if (this.interrupted) this.emit('info', { text: 'Interrupted' })
         else if (m.is_error || m.subtype !== 'success') this.emit('error', { text: m.errors?.join('\n') || m.result || m.subtype })
+        if (!this.interrupted) this.turns++
         this.interrupted = false
         this.busy(false)
         this.readModel()
@@ -211,10 +215,11 @@ export class Session {
     if (this.state.status !== 'open') throw new UserError('This session is not running here.')
   }
 
-  send(text) {
+  // by is who sent it, when it was not typed in the page.
+  send(text, by) {
     this.requireOpen()
     if (!text.trim()) throw new UserError('Empty message.')
-    this.emit('user', { text })
+    this.emit('user', { text, by })
     // A slash command must be the whole message, so notes wait for the next plain one.
     if (this.notes.length && !text.startsWith('/')) text = `${this.notes.splice(0).join('\n')}\n\n${text}`
     this.busy(true)
@@ -236,6 +241,12 @@ export class Session {
       },
     }))
     return id
+  }
+  // A message from cs, only when Claude would start on it at once.
+  deliver(text) {
+    if (this.state.status !== 'open' || this.state.busy || this.asks.size) return false
+    this.send(text, 'cs')
+    return true
   }
   stopShell(id) { this.shells.get(id)?.stop() }
 

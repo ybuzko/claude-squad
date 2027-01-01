@@ -40,7 +40,7 @@ func TestAppleScriptString(t *testing.T) {
 }
 
 func TestToastScriptCarriesTheClickLink(t *testing.T) {
-	script := toastScript("t", "b", clickURI("Aritzia tracker & co"))
+	script := toastScript("t", "b", SessionLink("Aritzia tracker & co"))
 	assert.Contains(t, script, `<toast activationType="protocol" launch="cs-focus:Aritzia%20tracker%20&amp;%20co">`)
 	assert.Contains(t, toastScript("t", "b", ""), "<toast><visual>")
 }

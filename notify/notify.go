@@ -28,14 +28,13 @@ const windowsPowerShell = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powers
 // as coming from Windows PowerShell.
 const powerShellAppID = `{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe`
 
-// Send shows a notification with a title and body. session, if not empty, is the cs
-// session it is about: on Windows, once SetupClick has run, clicking the toast selects
-// that session in cs and brings its terminal forward. It blocks until the notifier has
+// Send shows a notification with a title and body. link, if not empty, is what clicking
+// it opens, on Windows only: a SessionLink or a web page. It blocks until the notifier has
 // handed it over, at most a few seconds per try.
-func Send(ctx context.Context, title, body, session string) error {
+func Send(ctx context.Context, title, body, link string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return runRetrying(ctx, func() (*exec.Cmd, error) { return command(ctx, title, body, session) })
+	return runRetrying(ctx, func() (*exec.Cmd, error) { return command(ctx, title, body, link) })
 }
 
 // interopRetries is how many times a Windows program is started when WSL interop fails
@@ -72,17 +71,16 @@ func runRetrying(ctx context.Context, build func() (*exec.Cmd, error)) error {
 	return err
 }
 
-func command(ctx context.Context, title, body, session string) (*exec.Cmd, error) {
+func command(ctx context.Context, title, body, link string) (*exec.Cmd, error) {
 	switch {
 	case runtime.GOOS == "darwin":
 		script := fmt.Sprintf("display notification %s with title %s", appleScriptString(body), appleScriptString(title))
 		return exec.CommandContext(ctx, "osascript", "-e", script), nil
 	case isWSL():
-		launch := ""
-		if session != "" && clickReady.Load() {
-			launch = clickURI(session)
+		if strings.HasPrefix(link, clickScheme+":") && !clickReady.Load() {
+			link = ""
 		}
-		return powerShell(ctx, toastScript(title, body, launch))
+		return powerShell(ctx, toastScript(title, body, link))
 	default:
 		ns, err := exec.LookPath("notify-send")
 		if err != nil {

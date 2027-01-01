@@ -250,7 +250,7 @@ func reopen(inst *session.Instance) {
 func (m *home) workingCount() int {
 	n := 0
 	for _, inst := range m.list.GetInstances() {
-		if isBusy(inst) {
+		if isBusy(inst) || inst.InWeb && inst.WebState == session.WebWorking {
 			n++
 		}
 	}

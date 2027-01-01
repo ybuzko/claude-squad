@@ -111,7 +111,7 @@ func (m *home) archiveSession(inst *session.Instance, reason string, auto bool) 
 // autoArchive archives a session whose work is over. One in the web UI ends there first.
 func (m *home) autoArchive(inst *session.Instance, reason string) tea.Cmd {
 	if inst.InWeb {
-		return m.stopInWeb(inst, webStop{reason: reason, archive: true, auto: true})
+		return m.stopInWeb(inst, webStop{reason: reason, archive: true, auto: true, retried: true})
 	}
 	return m.archiveSession(inst, reason, true)
 }

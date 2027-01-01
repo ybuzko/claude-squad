@@ -72,8 +72,9 @@ func windowsPath(ctx context.Context, path string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// clickURI is the URI a toast about session opens when clicked.
-func clickURI(session string) string {
+// SessionLink is the link that selects a session in cs and brings its terminal forward,
+// once SetupClick has run.
+func SessionLink(session string) string {
 	return clickScheme + ":" + url.PathEscape(session)
 }
 

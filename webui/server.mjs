@@ -214,12 +214,16 @@ export class Sessions {
   }
 
   list() {
-    return [...this.byName.values()].map(({ spec, state, asks }) => ({
+    return [...this.byName.values()].map(({ spec, state, asks, turns, said }) => ({
       name: spec.name, status: state.status, busy: state.busy, waiting: asks.size > 0, session_id: state.sessionId,
+      turns, ask: [...asks.keys()][0] ?? '', reason: asks.size ? askLine([...asks.values()][0]) : lastLine(said),
       viewed: [...this.watchers].some((w) => w.name === spec.name && w.visible),
     }))
   }
 }
+
+const lastLine = (s) => s.trim().split('\n').at(-1).trim().slice(0, 200)
+const askLine = ({ tool, input }) => tool === 'AskUserQuestion' ? input.questions[0].question : `Claude needs your permission to use ${tool}`
 
 const actions = {
   send: (s, b) => s.send(String(b.text ?? '')),
@@ -272,6 +276,7 @@ export function createServer(sessions, token) {
     'GET sessions': () => ({ sessions: sessions.list() }),
     'POST sync': (b) => sessions.sync(b),
     'POST open': async (b) => { await sessions.open(b); return { path: login(b.name) } },
+    'POST send': (b) => ({ sent: sessions.byName.get(b.name)?.deliver(String(b.text ?? '')) ?? false }),
     'POST release': async (b) => ({ session_id: await sessions.release(b.name, !!b.force) }),
   }
 
@@ -314,6 +319,7 @@ export function createServer(sessions, token) {
         if (area === 'api' && action === 'visible') {
           const { tab, visible } = await readJSON(req)
           for (const w of sessions.watchers) if (w.tab === tab) w.visible = !!visible
+          if (visible && name) sessions.want(name, { seen: true })
           return json(200, { ok: true })
         }
         if (area !== 'api' || !Object.hasOwn(forCS, action ?? '') && !Object.hasOwn(actions, action ?? '')) return reply(404)

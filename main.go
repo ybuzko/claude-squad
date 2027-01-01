@@ -203,6 +203,35 @@ var (
 		},
 	}
 
+	archiveCmd = &cobra.Command{
+		Use:   "archive <session title or ticket id>...",
+		Short: "Ask the running cs to archive sessions, in the terminal or the web UI (as D does): each as soon as it is idle, or now with --force. Waits up to a minute and says what happened",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			log.Initialize(false)
+			from := status.KeyFromEnv(os.Getenv)
+			if from == "" {
+				from = "terminal"
+			}
+			if archiveCancel {
+				for _, name := range args {
+					dropped, err := app.CancelArchive(name)
+					if err != nil {
+						return err
+					}
+					if dropped {
+						log.InfoLog.Printf("cs archive: %s cancelled the request for %s", from, name)
+						fmt.Println(name + ": request dropped")
+					} else {
+						fmt.Println(name + ": no request waiting")
+					}
+				}
+				return nil
+			}
+			return app.RequestArchive(args, from, archiveForce, os.Stdout)
+		},
+	}
+
 	resetCmd = &cobra.Command{
 		Use:   "reset",
 		Short: "Reset all stored instances",
@@ -339,14 +368,17 @@ func init() {
 	rootCmd.AddCommand(hookCmd)
 	rootCmd.AddCommand(sendCmd)
 	rootCmd.AddCommand(resumeCmd)
+	rootCmd.AddCommand(archiveCmd)
 
 	sendCmd.Flags().BoolVar(&sendForce, "force", false, "Replace a message already queued for the session")
 	sendCmd.Flags().BoolVar(&sendShow, "show", false, "Show the message queued for the session")
 	sendCmd.Flags().BoolVar(&sendCancel, "cancel", false, "Drop the message queued for the session")
+	archiveCmd.Flags().BoolVar(&archiveForce, "force", false, "Archive even mid-turn (stops Claude) or with unsent text in the input box")
+	archiveCmd.Flags().BoolVar(&archiveCancel, "cancel", false, "Drop a request that is still waiting")
 	addWatchCommands(rootCmd)
 }
 
-var sendForce, sendShow, sendCancel bool
+var sendForce, sendShow, sendCancel, archiveForce, archiveCancel bool
 
 // sendHasStdin reports whether a message can come from stdin (not a terminal).
 func sendHasStdin() bool {

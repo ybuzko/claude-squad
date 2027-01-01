@@ -335,11 +335,14 @@ func (i *Instance) IsTicket() bool {
 // the life of the session: the ticket id the session was spawned for (its title) for
 // ticket sessions, even if the ticket later moves to another team and gets a new id,
 // and "session-<title>" for the rest.
-func (i *Instance) StatusKey() string {
-	if i.IsTicket() {
-		return i.Title
+func (i *Instance) StatusKey() string { return StatusKeyFor(i.Title, i.IssueID) }
+
+// StatusKeyFor is the StatusKey of a session with that title and ticket id, if any.
+func StatusKeyFor(title, issueID string) string {
+	if issueID != "" {
+		return title
 	}
-	return "session-" + i.Title
+	return "session-" + title
 }
 
 // newTmuxSession builds the tmux session for this instance. It exports CS_STATUS_KEY

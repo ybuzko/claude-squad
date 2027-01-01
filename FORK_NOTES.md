@@ -177,6 +177,12 @@ empty `outbox/<name>.resume`. The resumed Claude sits idle, so this ignores
 and runs its setup command). A session that is not paused just has its file filed; an archived one is restored, as `r`
 in the archive does (a done ticket's session is reopened, so the poller leaves it).
 
+`cs archive <name>...` archives sessions, in the terminal or the web UI, as `D` does
+(`app/archive_request.go`). Any session can run it, also on itself. It queues
+`outbox/<name>.archive`, waits up to a minute and says what happened (exit 1 if one is not
+archived yet). A busy session, or one open in the terminal, is archived once it is idle;
+`--force` does it mid-turn, `--cancel` drops a waiting request.
+
 ## Slack thread watcher (`slack_watch.enabled`)
 
 Wakes a session when someone replies to a Slack thread it is waiting on. Loop won't
@@ -405,8 +411,11 @@ only the process running Claude changes, and only one ever has the conversation 
   resumes in tmux.
 - **While out** the session is `Paused` with `in_web` set. The row shows `web:` and what it
   is doing there (polled every second), enter opens the browser, `p` and `D` refuse, and the
-  pollers do not resume or type into it. Queued messages, ticket comments and PR
-  news wait until it is back. No desktop notifications for it yet. When its ticket leaves
+  pollers do not resume it. Queued messages, ticket comments, PR news, reviews and Slack
+  wake-ups go to the page instead of a terminal (`sender` in `app/web.go`), when Claude
+  waits for a message there; the page marks them "Sent by cs". A session stopped in the
+  web UI is started for one. Notifications work as in the terminal: none for what is on
+  screen in a tab in view, and a click opens the page. When its ticket leaves
   the view it is archived like any other (`autoArchive`), unless it is mid-turn, waits for
   an answer, runs a `!` command, or is on screen in a browser tab (`webBusy`).
 - **Back:** `w`, or "Back to cs" in the page. The page opens `cs-focus:<title>`, as a

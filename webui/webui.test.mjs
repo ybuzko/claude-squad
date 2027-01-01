@@ -416,3 +416,25 @@ test('model and effort switch and are remembered', async () => {
   await assert.rejects(session.setModel('gpt'), /Unknown model/)
   await assert.rejects(session.setEffort('huge'), /Unknown effort/)
 })
+
+test('cs hands over a message only while Claude waits for one', async () => {
+  const sent = []
+  const session = new Session({ name: 'A', cwd: tmpdir(), elsewhere: async () => null, engine: { start: async () => ({ commands: [], send: (x) => sent.push(x) }) } })
+  assert.equal(session.deliver('early'), false)
+  await session.open()
+  assert.equal(session.deliver('hello'), true)
+  assert.equal(session.events.at(-1).by, 'cs')
+  assert.equal(session.deliver('again'), false, 'busy with the first')
+  session.onMessage({ type: 'assistant', message: { content: [{ type: 'text', text: 'Did it.\n\nTL;DR: fine' }] } })
+  session.onMessage({ type: 'result', subtype: 'success' })
+  const sessions = new Sessions({ file: null })
+  sessions.byName.set('A', session)
+  assert.deepEqual([sessions.list()[0].turns, sessions.list()[0].reason], [1, 'TL;DR: fine'])
+  const answer = session.onPermission('Bash', {}, { signal: new AbortController().signal })
+  assert.equal(sessions.list()[0].reason, 'Claude needs your permission to use Bash')
+  assert.ok(sessions.list()[0].ask)
+  assert.equal(session.deliver('x'), false, 'waiting for an answer')
+  session.decide(sessions.list()[0].ask, { decision: 'deny' })
+  await answer
+  assert.deepEqual(sent, ['hello'])
+})

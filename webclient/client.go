@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,12 @@ type Session struct {
 	SessionID string `json:"session_id"`
 	// Viewed means a browser tab in view shows it.
 	Viewed bool `json:"viewed"`
+	// Turns counts the turns that ran to their end since the server started it, Ask is
+	// the id of the approval or question Claude waits for, and Reason is that question,
+	// or else the last line Claude said.
+	Turns  int    `json:"turns"`
+	Ask    string `json:"ask"`
+	Reason string `json:"reason"`
 }
 
 const (
@@ -209,6 +216,19 @@ func (c *Client) Open(ctx context.Context, r OpenRequest) (string, error) {
 		return "", err
 	}
 	return c.base() + out.Path, nil
+}
+
+// Link is the page of a session, for a browser that has signed in before.
+func (c *Client) Link(name string) string { return c.base() + "/s/" + url.PathEscape(name) }
+
+// Send hands a session a message if Claude is waiting for one there; it reports whether
+// it did.
+func (c *Client) Send(ctx context.Context, name, text string) (bool, error) {
+	var out struct {
+		Sent bool `json:"sent"`
+	}
+	err := c.call(ctx, http.MethodPost, "send", map[string]any{"name": name, "text": text}, &out)
+	return out.Sent, err
 }
 
 // Release ends the web side of a session and returns the conversation to resume, "" if

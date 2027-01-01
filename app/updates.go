@@ -82,28 +82,26 @@ func (m *home) deliverTicketUpdates(comments []linear.Comment) []tea.Cmd {
 		}
 		// A session open in the terminal waits: the user is in it.
 		if len(news) == 0 || m.delivering[inst] || inst.Restoring || inst.Pausing ||
-			inst.Status == session.Loading || inst.Attached() || inst.InWeb {
+			inst.Status == session.Loading || inst.Attached() {
 			continue
 		}
 		prompt := m.updatePrompt(inst.IssueID, news)
 		seen := news[len(news)-1].CreatedAt
-		if inst.Paused() {
+		if inst.Paused() && !inst.InWeb {
 			inst.LinearSeenAt = seen
 			inst.NewsAt = time.Now()
 			persist = true
 			cmds = append(cmds, m.resumeInBackground(inst, prompt, fmt.Sprintf("%d new Linear comment(s)", len(news))))
 			continue
 		}
-		if !acceptsPrompt(inst) {
+		if !takesPrompt(inst) {
 			continue
 		}
 		m.delivering[inst] = true
+		send := m.sender(inst, prompt)
 		cmds = append(cmds, func() tea.Msg {
-			empty, err := inst.InputBoxEmpty()
-			if err != nil || !empty {
-				return ticketUpdateSentMsg{instance: inst, skipped: true}
-			}
-			return ticketUpdateSentMsg{instance: inst, seen: seen, err: inst.SendPrompt(prompt)}
+			skipped, err := send()
+			return ticketUpdateSentMsg{instance: inst, seen: seen, skipped: skipped && err == nil, err: err}
 		})
 	}
 	if persist {
@@ -125,7 +123,7 @@ func (m *home) handleTicketUpdateSent(msg ticketUpdateSentMsg) tea.Cmd {
 	}
 	log.InfoLog.Printf("%s: sent new Linear comments to the session", inst.Title)
 	inst.LinearSeenAt = msg.seen
-	inst.NewsAt = time.Now()
+	markNews(inst)
 	if err := m.saveInstances(); err != nil {
 		return m.handleError(err)
 	}

@@ -79,6 +79,7 @@ main { flex: 1; overflow-y: auto; overflow-anchor: none }
 .item { margin: 0 0 14px; content-visibility: auto; contain-intrinsic-size: auto 60px }
 .item.sub { margin-left: 20px }
 .item.is-user { background: var(--user); border-radius: 10px; padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; margin-left: 15% }
+.by { display: block; font-size: 12px; color: var(--dim) }
 .item.is-info { color: var(--dim); font-size: 14px }
 .item.is-error { color: var(--bad); white-space: pre-wrap }
 .item.is-tool { margin-bottom: 6px }

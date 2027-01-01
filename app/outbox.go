@@ -25,15 +25,19 @@ import (
 // move to outbox/sent.
 //
 // An empty <name>.resume file (`cs resume`) resumes a paused session without a prompt,
-// as `r` does; an archived one is restored, as `r` in the archive does. It does not count against max_concurrent, since the resumed Claude sits
-// idle, but at most resumeLimit sessions are restored at once: each one rebuilds a
-// worktree and runs its setup command.
+// as `r` does; an archived one is restored, as `r` in the archive does. It does not count
+// against max_concurrent, since the resumed Claude sits idle, but at most resumeLimit
+// sessions are restored at once: each one rebuilds a worktree and runs its setup command.
+//
+// A <name>.archive file (`cs archive`) archives a session once it is idle.
 
 const (
 	outboxDirName   = "outbox"
 	outboxSentName  = "sent"
 	outboxFileExt   = ".md"
 	outboxResumeExt = ".resume"
+	// outboxArchiveExt is a request to archive the session (`cs archive`).
+	outboxArchiveExt = ".archive"
 	// outboxWatchSep joins a session title and a watch id in a wake-up's file name:
 	// <title>~watch-<id>.md. It sorts after ".", so a session's own message goes first.
 	outboxWatchSep = "~watch-"
@@ -240,6 +244,79 @@ func QueueResume(name string) (string, error) {
 	return path, os.WriteFile(path, nil, 0o644)
 }
 
+// archiveForce is the text of a request to archive a session even mid-turn.
+const archiveForce = "force"
+
+// QueueArchive asks the running cs to archive the session with that title or ticket id,
+// once it is idle, or even mid-turn with force. from is as for QueueMessage.
+func QueueArchive(name, from string, force bool) (string, error) {
+	path, err := outboxPath(name, outboxArchiveExt)
+	if err != nil {
+		return "", err
+	}
+	text := ""
+	if force {
+		text = archiveForce
+	}
+	_, err = writeOutboxFile(path, text, from, true)
+	return path, err
+}
+
+// CancelArchive drops a waiting request to archive a session; it reports whether there
+// was one.
+func CancelArchive(name string) (bool, error) {
+	path, err := outboxPath(name, outboxArchiveExt)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return false, nil
+	}
+	fileOutbox(path, "-cancelled")
+	return true, nil
+}
+
+// archiveOnRequest does what `cs archive` asked for, or leaves it for a later poll while
+// the session is busy or open in the terminal. inst is nil when it is not in the list.
+func (m *home) archiveOnRequest(path, name string, inst *session.Instance) tea.Cmd {
+	if inst == nil {
+		// Archived by now, or never there.
+		if findSession(m.archive.GetInstances(), name) == nil {
+			log.WarningLog.Printf("outbox: no session %s to archive", name)
+		}
+		markOutboxSent(path)
+		return nil
+	}
+	q, err := readOutboxFile(path)
+	if err != nil {
+		log.WarningLog.Printf("outbox: reading %s: %v", filepath.Base(path), err)
+		return nil
+	}
+	force := strings.TrimSpace(q.Text) == archiveForce
+	reason := "cs archive from " + q.From
+	if inst.Restoring || inst.Pausing || inst.Status == session.Loading || inst.Attached() || m.delivering[inst] {
+		return nil
+	}
+	if inst.InWeb {
+		if !force && inst.WebState != session.WebIdle && inst.WebState != session.WebStopped {
+			return nil
+		}
+		// The request is filed once the session is in the archive.
+		return m.stopInWeb(inst, webStop{reason: reason, archive: true, force: force, retried: true})
+	}
+	if !force && !inst.Paused() {
+		if !acceptsPrompt(inst) {
+			return nil
+		}
+		// Text typed but not sent would be lost.
+		if empty, err := inst.InputBoxEmpty(); err == nil && !empty {
+			return nil
+		}
+	}
+	markOutboxSent(path)
+	return tea.Batch(m.archiveSession(inst, reason, false), m.instanceChanged())
+}
+
 // flattenPrompt makes a message one line: a newline typed into the input box would
 // submit the prompt half way.
 func flattenPrompt(s string) string {
@@ -314,7 +391,7 @@ func (m *home) deliverOutbox() []tea.Cmd {
 	watchesLoaded := false
 	for _, e := range entries {
 		ext := filepath.Ext(e.Name())
-		if e.IsDir() || (ext != outboxFileExt && ext != outboxResumeExt) {
+		if e.IsDir() || (ext != outboxFileExt && ext != outboxResumeExt && ext != outboxArchiveExt) {
 			continue
 		}
 		if ext == outboxFileExt && room <= 0 {
@@ -326,6 +403,10 @@ func (m *home) deliverOutbox() []tea.Cmd {
 			title, watchID = title[:i], title[i+len(outboxWatchSep):]
 		}
 		inst := m.outboxTarget(title)
+		if ext == outboxArchiveExt {
+			cmds = append(cmds, m.archiveOnRequest(path, title, inst))
+			continue
+		}
 		if inst == nil && ext == outboxResumeExt {
 			// An archived session comes back as `r` in the archive brings it.
 			if archived := findSession(m.archive.GetInstances(), strings.TrimSuffix(e.Name(), ext)); archived != nil {
@@ -349,11 +430,11 @@ func (m *home) deliverOutbox() []tea.Cmd {
 			}
 			continue
 		}
-		if served[inst] || m.delivering[inst] || inst.Restoring || inst.Pausing || inst.Status == session.Loading || inst.Attached() || inst.InWeb {
+		if served[inst] || m.delivering[inst] || inst.Restoring || inst.Pausing || inst.Status == session.Loading || inst.Attached() {
 			continue
 		}
 		if ext == outboxResumeExt {
-			if !inst.Paused() {
+			if !inst.Paused() || inst.InWeb {
 				markOutboxSent(path) // already running: nothing to do
 				continue
 			}
@@ -388,7 +469,7 @@ func (m *home) deliverOutbox() []tea.Cmd {
 			}
 		}
 		served[inst] = true
-		if inst.Paused() {
+		if inst.Paused() && !inst.InWeb {
 			// Filed as sent before the resume starts, so a slow resume cannot deliver twice.
 			markOutboxSent(path)
 			inst.NewsAt = time.Now()
@@ -397,17 +478,15 @@ func (m *home) deliverOutbox() []tea.Cmd {
 			room--
 			continue
 		}
-		if !acceptsPrompt(inst) {
+		if !takesPrompt(inst) {
 			continue
 		}
 		m.delivering[inst] = true
 		room--
+		send := m.sender(inst, prompt)
 		cmds = append(cmds, func() tea.Msg {
-			empty, err := inst.InputBoxEmpty()
-			if err != nil || !empty {
-				return outboxSentMsg{instance: inst, path: path, skipped: true}
-			}
-			return outboxSentMsg{instance: inst, path: path, err: inst.SendPrompt(prompt)}
+			skipped, err := send()
+			return outboxSentMsg{instance: inst, path: path, skipped: skipped && err == nil, err: err}
 		})
 	}
 	if persist {
@@ -429,7 +508,7 @@ func (m *home) handleOutboxSent(msg outboxSentMsg) tea.Cmd {
 	}
 	log.InfoLog.Printf("%s: sent queued message %s", inst.Title, filepath.Base(msg.path))
 	markOutboxSent(msg.path)
-	inst.NewsAt = time.Now()
+	markNews(inst)
 	if err := m.saveInstances(); err != nil {
 		return m.handleError(err)
 	}

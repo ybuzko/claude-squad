@@ -160,7 +160,7 @@ func (m *home) handlePRPollDone(msg prPollDoneMsg) tea.Cmd {
 		news, changed := m.prNewsFor(inst, msg.states)
 		persist = persist || changed
 		if len(news) == 0 || m.delivering[inst] || inst.Restoring || inst.Pausing ||
-			inst.Status == session.Loading || inst.Attached() || inst.InWeb {
+			inst.Status == session.Loading || inst.Attached() {
 			continue
 		}
 		texts := make([]string, len(news))
@@ -168,23 +168,21 @@ func (m *home) handlePRPollDone(msg prPollDoneMsg) tea.Cmd {
 			texts[k] = n.text
 		}
 		prompt := strings.Join(texts, " ")
-		if inst.Paused() {
+		if inst.Paused() && !inst.InWeb {
 			markPRNews(inst, news)
 			inst.NewsAt = time.Now()
 			persist = true
 			cmds = append(cmds, m.resumeInBackground(inst, prompt, prNewsReason(news)))
 			continue
 		}
-		if !acceptsPrompt(inst) {
+		if !takesPrompt(inst) {
 			continue
 		}
 		m.delivering[inst] = true
+		send := m.sender(inst, prompt)
 		cmds = append(cmds, func() tea.Msg {
-			empty, err := inst.InputBoxEmpty()
-			if err != nil || !empty {
-				return prNewsSentMsg{instance: inst, skipped: true}
-			}
-			return prNewsSentMsg{instance: inst, news: news, err: inst.SendPrompt(prompt)}
+			skipped, err := send()
+			return prNewsSentMsg{instance: inst, news: news, skipped: skipped && err == nil, err: err}
 		})
 	}
 	if persist {
@@ -206,7 +204,7 @@ func (m *home) handlePRNewsSent(msg prNewsSentMsg) tea.Cmd {
 	}
 	log.InfoLog.Printf("%s: sent PR news (%s)", inst.Title, prNewsReason(msg.news))
 	markPRNews(inst, msg.news)
-	inst.NewsAt = time.Now()
+	markNews(inst)
 	if err := m.saveInstances(); err != nil {
 		return m.handleError(err)
 	}
